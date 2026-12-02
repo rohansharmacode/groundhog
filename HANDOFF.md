@@ -44,3 +44,5 @@ When you stop, switch task or finish a merge, add one entry at the top of the lo
 ## Decisions log
 | Time | Decision | Why | Who |
 |---|---|---|---|
+| 2026-12-03 00:42 | Deploy target for G10: Azure VM, within Rohan's Azure budget (cap 20 USD per hour) | Long runs need more than a serverless time limit | Rohan |
+| 2026-12-03 00:42 | CODEOWNERS lead: @rohansharmacode | Lead owns lib/types.ts and docs/CONTEXT.md | Rohan |

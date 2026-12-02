@@ -1,0 +1,1 @@
+{"id": "wh_test_1EOmF01ee6BBJ8NRn3KU59", "object": "webhook", "store_id": "sto_6lIUDBOED8z3v9tEkB6ATz", "name": "gate", "url": "https://example.invalid/api/webhooks/creem", "status": "enabled", "events": ["checkout.completed"], "delivery_mode": "http", "mode": "test", "secret": "<redacted>"}

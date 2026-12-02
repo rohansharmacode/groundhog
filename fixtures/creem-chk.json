@@ -1,0 +1,1 @@
+{"id":"ch_2ACl6CcysjqTnr7dUhlGJG","object":"checkout","product":"prod_14mUMvzX7fRbHwOn4yilTa","units":1,"status":"pending","checkout_url":"https://creem.io/test/checkout/prod_14mUMvzX7fRbHwOn4yilTa/ch_2ACl6CcysjqTnr7dUhlGJG","success_url":"http://localhost:3000/success","metadata":{"credits":"50","user_id":"gate-user-1"},"mode":"test"}

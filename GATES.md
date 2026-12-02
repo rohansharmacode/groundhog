@@ -4,17 +4,25 @@ Save fixtures in fixtures/ with secrets removed.
 
 | Gate | Check | Pass | If it fails | Request | Status | Result |
 |---|---|---|---|---|---|---|
-| G1 | Time Machine search with `as_of` 2026-09-01 on a news query | 200 with results that carry `acquired_at` | 403: stop, give the `X-Request-Id` to the team at once. Meanwhile measure the `query_time` fallback | | | |
-| G2 | Time Machine fetch of 3 news URLs at the same `as_of` | at least 2 of 3 `ok` | Report capture coverage. Ask Keenable which sources are deep | | | |
-| G3 | Keenable balance and Time Machine billing | no 402 | A person tops up the balance | | | |
-| G4 | CREEM sandbox: create or reuse | key saved, never printed | Retry after `Retry-After` | | | |
-| G5 | CREEM: customer, credit account, credit 10, debit 3, balance | balance `7` | Use a claimed test store. If still blocked, local ledger fed by `checkout.completed` | | | |
-| G6 | CREEM: debit 100 from a balance of 7 | record the exact status and body | No fail. The result fixes the error mapping in section 9 | | | |
-| G7 | CREEM: product, checkout, pay with test card, webhook through `creem listen` | `checkout.completed` arrives, signature verifies, `metadata` round-trips | Fall back to polling the checkout status | | | |
-| G8 | Polymarket: 5 closed markets with `end_date_min` after `as_of`, plus price history for one | data returns, outcome can be read | Curate the question set by hand (section 6) | | | |
-| G9 | Anthropic: one tool-use call with the default model | 200 | Fix key or model id | | | |
-| G10 | Deploy target: one request that sleeps 90 s | 200 | Run the app as one long-lived Node process on a VM | | | |
+| G1 | Time Machine search with `as_of` 2026-09-01 on a news query | 200 with results that carry `acquired_at` | 403: stop, give the `X-Request-Id` to the team at once. Meanwhile measure the `query_time` fallback | POST /v1/time-machine/search as_of 2026-09-01T00:00:00Z | 403 | FAIL. `Feature not enabled`, code `time_machine_not_enabled`. X-Request-Id 01a238f3-9c89-7053-a816-49a5b39043a3. Fallback `/v1/search` with `query_time` gives 200, 5 results with `acquired_at` all before 2026-09-01 (latest 2026-08-17). Fixtures: keenable-time-machine-search-403, keenable-search-query-time-fallback |
+| G2 | Time Machine fetch of 3 news URLs at the same `as_of` | at least 2 of 3 `ok` | Report capture coverage. Ask Keenable which sources are deep | POST /v1/time-machine/fetch, 3 news URLs, same as_of | 403 | FAIL. Same 403, X-Request-Id 01a238f3-b0b4-75ce-a1ac-2e18935ad93c. No capture coverage measured. Fixture: keenable-time-machine-fetch-403 |
+| G3 | Keenable balance and Time Machine billing | no 402 | A person tops up the balance | POST /v1/search (normal, billed) | 200 | PARTIAL. No 402. Balance 399.996 USD after 1 search ($0.004). Time Machine billing NOT TESTED (403) |
+| G4 | CREEM sandbox: create or reuse | key saved, never printed | Retry after `Retry-After` | POST test-api.creem.io/v1/sandboxes | 201 | PASS. Store sto_6lIUDBOED8z3v9tEkB6ATz, expires 2026-12-09T22:50:37Z. Key saved to ~/.creem/sandbox.json (chmod 600), not printed |
+| G5 | CREEM: customer, credit account, credit 10, debit 3, balance | balance `7` | Use a claimed test store. If still blocked, local ledger fed by `checkout.completed` | customer, account, credit 10, debit 3, GET balance | 200/201 | PASS. Credit accounts work in an unclaimed sandbox. Balance `7`. Fixtures: creem-cust, acct, credit, debit, bal |
+| G6 | CREEM: debit 100 from a balance of 7 | record the exact status and body | No fail. The result fixes the error mapping in section 9 | debit 100 from balance 7 | 422 | PASS (recorded). `error.code` `insufficient_balance`, message `Insufficient balance: current 7, requested debit 100`. Balance stays `7`. Fixture: creem-debit100 |
+| G7 | CREEM: product, checkout, pay with test card, webhook through `creem listen` | `checkout.completed` arrives, signature verifies, `metadata` round-trips | Fall back to polling the checkout status | POST products, checkouts, webhooks (no payment) | NOT RUN | Product, checkout (`checkout_url`, metadata echoed) and webhook created, all 200. Payment not made: needs a browser and `creem listen`, and the CLI is not installed. A person must pay at the `checkout_url` with 4111 1111 1111 1111 and run `creem listen`. Webhook wh_test_1EOmF01ee6BBJ8NRn3KU59 points to example.invalid |
+| G8 | Polymarket: 5 closed markets with `end_date_min` after `as_of`, plus price history for one | data returns, outcome can be read | Curate the question set by hand (section 6) | GET gamma /markets closed=true end_date_min; GET clob /prices-history | 200 | PASS. 5 closed markets, winner is the outcome with price `1`. History returns 15 daily points. See differences |
+| G9 | Anthropic: one tool-use call with the default model | 200 | Fix key or model id | none | NOT RUN | ANTHROPIC_API_KEY arrives 3 Dec 08:00 Helsinki |
+| G10 | Deploy target: one request that sleeps 90 s | 200 | Run the app as one long-lived Node process on a VM | none | NOT RUN | Paper check only: target is an Azure VM with one long-lived Node process. No VM launched without approval |
 
 ## Differences between live APIs and docs/CONTEXT.md
 
-- none yet
+- Time Machine is not enabled for our org (403). The 403 body gives `code` `time_machine_not_enabled` and suggests `/v1/search` without `as_of`.
+- Keenable search results have extra `description` and `mode` fields. `usage` has `sku` `search.pro`, `credits`, `paid`, `cost`, `balance`. It is not the `usage.items[]` shape of section 4.1.
+- CREEM errors: `{"error":{"type","code","message","param","request_id"}}`, not `trace_id`, `status`, `message[]`. Use `error.code`. Debit over balance: 422 `insufficient_balance`.
+- CREEM writes: credit and debit return 201 with `entries[]`. Customer and product return 200. Checkout field is `checkout_url`. Products return `write_result`.
+- CREEM credit accounts work in an unclaimed sandbox (was UNVERIFIED). `moderation_id` is `null` and debit worked without it.
+- Polymarket: `end_date_min` filters `endDate`, not `closedTime`. Two of 5 hits closed in March 2026, before `as_of`. Filter on `closedTime` after `as_of` in our code.
+- Polymarket: `outcomes` and `outcomePrices` are JSON strings. Winner has price `"1"`. `closedTime` is `YYYY-MM-DD HH:MM:SS+00`, not RFC 3339.
+- Polymarket `/prices-history`: a 46 day window at fidelity 1440 returns 400 `interval is too long`. 15 days works. `interval=max&fidelity=1440` works and gave 125 daily points. Window the calls.
+- Gate rows: the Status column holds the HTTP code, or NOT RUN.

@@ -12,7 +12,7 @@ Deployed URL: none
 ## In progress
 - none
 ## Done
-- 2026-12-03 01:05 Phase 0 gates run: G4 G5 G6 G8 pass, G1 G2 fail 403, G3 partial, G7 G9 G10 not run (see GATES.md)
+- 2026-12-03 01:05 Phase 0 gates run: G4 G5 G6 G8 pass, G1 G2 fail 403, G3 partial, G7 G9 not run, G10 pass on Azure VM (local request) (see GATES.md)
 - 2026-12-03 00:40 Set up repo, context and handoff files (first commit)
 ## Blocked
 - G1 G2: Keenable Time Machine 403 time_machine_not_enabled

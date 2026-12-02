@@ -58,3 +58,12 @@ Sales and traction earn no extra points at the Ground Hack. You can sell if you 
 - The hacking start time.
 - The submission deadline.
 - Whether code written before the start is allowed in the main track.
+
+## Facts from the event page (iterate.inc/arctic-express-hackathon, resources tab, read 2026-12-03 00:58 Helsinki)
+- Submission deadline: 18:00 Thursday 3 December (EET). Round 1 pitches start 18:15, not 19:30. Submit on the Hackiterate platform: 2-minute YouTube video, short description, public GitHub repo link. The page shows no separate form URL.
+- Rule: "Build entirely during the event. No prior commits to the repo." Dev starts 09:30 on 3 December.
+- Teams: 3 to 4 people, minimum 3. Create the team in the "teams" panel on the platform.
+- Main track: build with both CREEM and Keenable. CREEM idea list (inspiration only): Pricing Lab, "Add payments to my repo" agent, an agent that sells to agents (paid endpoint, CREEM credits per request). Groundhog fits the third. No separate Keenable idea list on the page.
+- Workshops: CREEM 10:30, Keenable 11:30.
+- Sponsor credits: Anthropic 100 USD per participant, form link on the page, active 3 Dec 08:00 to 6 Dec 23:59 Helsinki. No rule on Keenable Time Machine access on the page.
+- Discord: https://discord.com/invite/t96yNjetu

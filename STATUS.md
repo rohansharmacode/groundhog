@@ -1,0 +1,18 @@
+# Status
+Phase: Setup   Updated: 2026-12-03 00:40 (Helsinki)
+Deployed URL: none
+## Queue (top first)
+- [ ] Add KEENABLE_API_KEY secret to cloud env groundhog (Rohan)
+- [ ] Phase 0 gates G1 to G10 (builder)
+- [ ] Shared types lib/types.ts (lead)
+- [ ] Tudor workstream and chat channel [FILL] (Rohan)
+## In progress
+- none
+## Done
+- 2026-12-03 00:40 Set up repo, context and handoff files (first commit)
+## Blocked
+- G9: ANTHROPIC_API_KEY after 3 Dec 08:00
+## Fallbacks in use
+- none
+## Cuts made
+- none

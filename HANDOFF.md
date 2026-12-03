@@ -44,6 +44,7 @@ When you stop, switch task or finish a merge, add one entry at the top of the lo
 ## Decisions log
 | Time | Decision | Why | Who |
 |---|---|---|---|
+| 2026-12-03 02:44 | Host: Vercel project groundhog (team rohan-4ab5) plus Neon Postgres from the Vercel Marketplace | Azure connector has no public port; Supabase free slots are full | Rohan |
 | 2026-12-03 01:02 | Use Keenable query_time fallback until Time Machine is enabled; Time Machine is a drop-in in lib/keenable.ts | Access requested by email and Discord, no answer yet | Rohan |
 | 2026-12-03 00:42 | Deploy target for G10: Azure VM, within Rohan's Azure budget (cap 20 USD per hour) | Long runs need more than a serverless time limit | Rohan |
 | 2026-12-03 00:42 | CODEOWNERS lead: @rohansharmacode | Lead owns lib/types.ts and docs/CONTEXT.md | Rohan |

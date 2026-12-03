@@ -8,7 +8,7 @@
     "start": "next start",
     "test": "vitest run --passWithNoTests",
     "creem:bootstrap": "node scripts/not-built.mjs creem:bootstrap",
-    "questions:import": "node scripts/not-built.mjs questions:import",
+    "questions:import": "tsx scripts/questions-import.ts",
     "demo:preflight": "node scripts/not-built.mjs demo:preflight"
   },
   "dependencies": {
@@ -21,6 +21,7 @@
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
+    "tsx": "^4.23.15",
     "typescript": "^5.6.0",
     "vitest": "^2.1.0"
   }

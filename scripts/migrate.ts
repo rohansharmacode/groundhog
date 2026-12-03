@@ -4,6 +4,10 @@ import { join } from "node:path";
 import { getPool } from "../lib/db";
 
 async function main() {
+  if (!process.env.DATABASE_URL && !process.env.VERCEL) {
+    console.log("migrate: DATABASE_URL not set, skipped (local build)");
+    return;
+  }
   const sql = readFileSync(join(__dirname, "..", "db", "schema.sql"), "utf8");
   const pool = getPool();
   try {

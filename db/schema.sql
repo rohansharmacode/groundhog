@@ -83,3 +83,9 @@ CREATE TABLE IF NOT EXISTS replay_store (
 -- Runner lease and model usage (section 8). ALTER keeps databases made from the first schema working.
 ALTER TABLE run_questions ADD COLUMN IF NOT EXISTS claimed_at timestamptz;
 ALTER TABLE run_questions ADD COLUMN IF NOT EXISTS usage jsonb NOT NULL DEFAULT '{"input_tokens":0,"output_tokens":0}';
+
+-- Deploy settings written by POST /api/admin/setup (webhook secret, CREEM product ids). Env vars win over rows.
+CREATE TABLE IF NOT EXISTS settings (
+  key text PRIMARY KEY,
+  value text NOT NULL
+);

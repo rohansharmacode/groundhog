@@ -5,6 +5,7 @@ import { getRunnerDeps, RunnerNotWiredError } from "../../../../../../../lib/run
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 300;
 
 /** Section 10: POST /v1/runs/{id}/questions/{qid}/execute. 200 with the forecast, 402, or 503 to retry. */
 export async function POST(req: Request, ctx: { params: Promise<{ id: string; qid: string }> }): Promise<Response> {

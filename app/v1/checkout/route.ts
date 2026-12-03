@@ -1,6 +1,7 @@
 import { accountFromRequest, unauthorized } from "../../../lib/auth";
 import { createCheckout, findPack } from "../../../lib/creem";
 import { pgStore } from "../../../lib/db";
+import { hydrateEnvFromSettings } from "../../../lib/settings";
 import type { CheckoutResponse } from "../../../lib/types";
 
 export const runtime = "nodejs";
@@ -15,6 +16,7 @@ export async function POST(req: Request) {
   const runId = typeof body?.run_id === "string" ? body.run_id : null;
   if (!findPack(packId)) return Response.json({ error: "bad_request", code: "unknown_pack" }, { status: 400 });
   try {
+    await hydrateEnvFromSettings();
     const out: CheckoutResponse = await createCheckout(packId, runId, account.id);
     return Response.json(out);
   } catch {

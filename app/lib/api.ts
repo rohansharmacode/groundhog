@@ -5,7 +5,7 @@ import { mockApi } from "./mock";
 export { PaymentRequiredError };
 
 export const MOCK = process.env.NEXT_PUBLIC_MOCK === "1";
-const KEY = process.env.NEXT_PUBLIC_GROUNDHOG_KEY ?? "gh_demo";
+const BASE = "/api/ui";
 
 /** Per question view in GET /v1/runs/{id}. */
 export interface QuestionView {
@@ -41,9 +41,9 @@ export interface Api {
 }
 
 async function http<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
+  const res = await fetch(BASE + path, {
     ...init,
-    headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` },
+    headers: { "content-type": "application/json" },
   });
   if (res.status === 402) throw new PaymentRequiredError((await res.json()) as PaymentRequired);
   if (!res.ok) throw new Error(`HTTP ${res.status} on ${path}`);

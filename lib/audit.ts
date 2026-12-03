@@ -45,8 +45,11 @@ export function toServed(ctx: AuditContext, items: Array<KeenableHit | FetchedPa
  */
 export function applyAudit<T extends KeenableHit | FetchedPage>(ctx: AuditContext, items: T[]) {
   const rows = toServed(ctx, items);
-  const leakedUrls = new Set(rows.filter((d) => d.leaked).map((d) => d.url));
-  const dropped = ctx.mode === "frozen" ? leakedUrls.size : 0;
-  const visible = ctx.mode === "frozen" ? items.filter((i) => !leakedUrls.has(i.url)) : items;
-  return { visible, rows, served: rows.length, leaked: leakedUrls.size, dropped };
+  // toServed drops non-ok pages, so pair each row with its item by identity.
+  const eligible = items.filter((i) => !("status" in i) || i.status === "ok");
+  const leakedItems = new Set<T>(eligible.filter((_, idx) => rows[idx]!.leaked));
+  const leaked = leakedItems.size;
+  const dropped = ctx.mode === "frozen" ? leaked : 0;
+  const visible = ctx.mode === "frozen" ? items.filter((i) => !leakedItems.has(i)) : items;
+  return { visible, rows, served: rows.length, leaked, dropped };
 }

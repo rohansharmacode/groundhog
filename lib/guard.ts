@@ -8,7 +8,9 @@ const CUTOFFS: Array<{ pattern: RegExp; cutoff: string }> = [
 
 /** Returns the cutoff for a model id, or null when the model is not in the table. */
 export function modelCutoff(model: string): string | null {
-  for (const row of CUTOFFS) if (row.pattern.test(model)) return row.cutoff;
+  // Allow an optional -YYYYMMDD suffix, for example claude-opus-5-20260601.
+  const id = model.replace(/-\d{8}$/, "");
+  for (const row of CUTOFFS) if (row.pattern.test(id)) return row.cutoff;
   return null;
 }
 

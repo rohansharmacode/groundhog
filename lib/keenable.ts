@@ -73,8 +73,6 @@ export interface KeenableOptions {
   now?: () => number;
   /** Minimum gap between requests. Default 125 ms (8 per second, section 4.3). */
   minIntervalMs?: number;
-  /** Retries on 5xx. Default 3. */
-  maxRetries?: number;
   /** Upper bound for one 429 wait. Default 30 s. */
   maxRetryAfterMs?: number;
   /** How long to skip Time Machine after a 403 not enabled. Default 5 minutes. */
@@ -152,7 +150,6 @@ export function createKeenable(opts: KeenableOptions) {
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const now = opts.now ?? (() => Date.now());
   const minGap = opts.minIntervalMs ?? 125;
-  const maxRetries = opts.maxRetries ?? 3;
   const maxWait = opts.maxRetryAfterMs ?? 30_000;
   const tmRetry = opts.timeMachineRetryMs ?? 300_000;
   const blocked = opts.blockedHosts ?? [];
@@ -166,9 +163,8 @@ export function createKeenable(opts: KeenableOptions) {
     if (slot > t) await sleep(slot - t);
   }
 
-  /** POST with 429 and 5xx handling. Returns status and body for other statuses. */
+  /** POST with 429 handling. 5xx is not retried: a paid POST may already be billed. Returns status and body for other statuses. */
   async function post(path: string, body: unknown): Promise<Raw> {
-    let attempt5xx = 0;
     let attempt429 = 0;
     for (;;) {
       await pace();
@@ -190,11 +186,6 @@ export function createKeenable(opts: KeenableOptions) {
         const ra = Number(res.headers.get("Retry-After"));
         const wait = Math.min(Number.isFinite(ra) && ra > 0 ? ra * 1000 : 1000, maxWait);
         await sleep(wait);
-        continue;
-      }
-      if (res.status >= 500 && attempt5xx < maxRetries) {
-        attempt5xx++;
-        await sleep(250 * 2 ** (attempt5xx - 1));
         continue;
       }
       return { status: res.status, json, requestId };

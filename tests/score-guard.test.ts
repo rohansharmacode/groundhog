@@ -87,3 +87,25 @@ describe("question set file", () => {
     for (const x of qs) expect(Date.parse(x.resolved_at)).toBeGreaterThan(Date.parse(x.as_of) + 14 * 86400e3);
   });
 });
+
+import { toPublicQuestion } from "../lib/questions";
+import { creditsAtLeast } from "../app/lib/credits";
+
+describe("toPublicQuestion", () => {
+  it("drops outcome, resolved_at, source_url, market_prob_at_as_of", () => {
+    const q = {
+      id: "q1", set_id: "s", text: "t", as_of: "2026-01-01T00:00:00Z", category: "world",
+      resolution_criteria: "rc", outcome: 1, resolved_at: "2026-02-01T00:00:00Z",
+      source_url: "https://x.com", market_prob_at_as_of: 0.4,
+    } as unknown as Question;
+    expect(Object.keys(toPublicQuestion(q)).sort()).toEqual(["as_of", "category", "id", "resolution_criteria", "text"]);
+  });
+});
+
+describe("creditsAtLeast", () => {
+  it("compares decimal strings exactly", () => {
+    expect(creditsAtLeast("10", "10.000000")).toBe(true);
+    expect(creditsAtLeast("9.999999", "10")).toBe(false);
+    expect(creditsAtLeast("x", "1")).toBe(false);
+  });
+});

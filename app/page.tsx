@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { PaymentRequired, RunMode } from "../lib/types";
 import { MOCK_SET } from "./lib/mock";
 import { api, MOCK, PaymentRequiredError, type RunView } from "./lib/api";
+import { creditsAtLeast } from "./lib/credits";
 import { PaymentDialog } from "./components/PaymentDialog";
 import { QuestionCard } from "./components/QuestionCard";
 import { ScorePanel } from "./components/ScorePanel";
@@ -45,12 +46,12 @@ export default function Home() {
   }, []);
 
   /** Wait until the balance covers the call, then return. */
-  async function waitForPayment(need: number): Promise<boolean> {
+  async function waitForPayment(need: string): Promise<boolean> {
     while (!cancelled.current) {
       await new Promise((r) => setTimeout(r, 1500));
       const a = await api.account();
       setBalance(a.balance);
-      if (Number(a.balance) >= need) return true;
+      if (creditsAtLeast(a.balance, need)) return true;
     }
     return false;
   }
@@ -83,7 +84,7 @@ export default function Home() {
           } catch (e) {
             if (!(e instanceof PaymentRequiredError)) throw e;
             setPay({ info: e.body, url: null, runId: id });
-            const ok = await waitForPayment(Number(e.body.required));
+            const ok = await waitForPayment(e.body.required);
             setPay(null);
             if (!ok) return;
           }
@@ -98,9 +99,10 @@ export default function Home() {
   }
 
   async function topUp() {
+    if (!cur) return;
     try {
-      const c = await api.checkout(process.env.NEXT_PUBLIC_TOPUP_PACK ?? "pack_small", cur?.run.id ?? "");
-      window.open(c.checkout_url, "_blank", "noreferrer");
+      const c = await api.checkout(process.env.NEXT_PUBLIC_TOPUP_PACK ?? "pack_small", cur.run.id);
+      if (c.checkout_url.startsWith("https://")) window.open(c.checkout_url, "_blank", "noreferrer");
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -128,7 +130,7 @@ export default function Home() {
       <header>
         <h1>Groundhog</h1>
         <div className="bal">Credits <b>{balance}</b></div>
-        <button onClick={topUp}>Top up</button>
+        <button onClick={topUp} disabled={!cur}>Top up</button>
       </header>
 
       <section className="controls">

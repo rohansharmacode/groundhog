@@ -32,6 +32,19 @@ export function hideOutcomes(qs: Question[]): Array<Omit<Question, "outcome">> {
   return qs.map(({ outcome: _o, ...rest }) => rest);
 }
 
+export type PublicQuestion = Pick<Question, "id" | "text" | "as_of" | "category" | "resolution_criteria">;
+
+/** Only the fields a client may see. Drops outcome, resolved_at, source_url, market_prob_at_as_of. */
+export function toPublicQuestion(q: Question): PublicQuestion {
+  return {
+    id: q.id,
+    text: q.text,
+    as_of: q.as_of,
+    category: q.category,
+    resolution_criteria: q.resolution_criteria,
+  };
+}
+
 // Polymarket import helpers (sections 4.6 and 6). Pure, tested with fixtures.
 
 export interface GammaMarket {

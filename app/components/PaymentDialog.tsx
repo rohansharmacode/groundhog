@@ -29,10 +29,16 @@ export function PaymentDialog({
           </div>
         ) : (
           <div className="pay">
-            <QRCodeSVG value={waiting} size={200} />
-            <p>
-              <a href={waiting} target="_blank" rel="noreferrer">Open checkout</a>
-            </p>
+            {waiting.startsWith("https://") ? (
+              <>
+                <QRCodeSVG value={waiting} size={200} />
+                <p>
+                  <a href={waiting} target="_blank" rel="noreferrer">Open checkout</a>
+                </p>
+              </>
+            ) : (
+              <p className="muted">Checkout link is not valid.</p>
+            )}
             <p className="waiting">Waiting for payment. The run resumes by itself.</p>
           </div>
         )}

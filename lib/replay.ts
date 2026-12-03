@@ -28,15 +28,20 @@ export function createReplayWriter(store: ReplayStore, runId: string) {
 
   function write(source: ReplayStoreRow["source"], request: unknown, response: unknown): Promise<void> {
     // Serialize so seq stays unique and ordered under concurrent calls.
+    // A store failure must not reject after a paid call. Log and keep the result.
     const job = chain.then(async () => {
-      if (seq === null) {
-        const rows = await store.list(runId);
-        seq = rows.reduce((m, r) => Math.max(m, r.seq), 0);
+      try {
+        if (seq === null) {
+          const rows = await store.list(runId);
+          seq = rows.reduce((m, r) => Math.max(m, r.seq), 0);
+        }
+        seq += 1;
+        await store.append({ run_id: runId, seq, source, request: scrub(request), response: scrub(response) });
+      } catch (e) {
+        console.error(`replay store write failed (run ${runId}, ${source}):`, e instanceof Error ? e.message : "error");
       }
-      seq += 1;
-      await store.append({ run_id: runId, seq, source, request: scrub(request), response: scrub(response) });
     });
-    chain = job.catch(() => undefined);
+    chain = job;
     return job;
   }
 

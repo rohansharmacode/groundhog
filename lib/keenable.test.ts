@@ -84,10 +84,10 @@ describe("keenable", () => {
     expect(waits).toContain(2000);
   });
 
-  it("retries 5xx three times at most", async () => {
+  it("does not retry 5xx on paid POSTs", async () => {
     const f = fake([{ status: 503 }]);
     await expect(client(f.impl).searchLive({ query: "q" })).rejects.toMatchObject({ status: 503 });
-    expect(f.calls.length).toBe(4);
+    expect(f.calls.length).toBe(1);
   });
 
   it("does not retry 402", async () => {

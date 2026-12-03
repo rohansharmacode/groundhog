@@ -595,3 +595,29 @@ describe("hosted read_pages guard (QA)", () => {
     expect(results.every((r) => r.is_error === true)).toBe(true);
   });
 });
+
+describe("forced turn tool list", () => {
+  const names = (p: Anthropic.MessageCreateParamsNonStreaming) => (p.tools ?? []).map((t) => (t as Anthropic.Tool).name);
+  async function runWith(model: string) {
+    const s = setup(50, (n) => search(`tu_${n}`, `q${n}`));
+    s.db.run = { ...RUN, model };
+    await executeQuestion(s.deps, RUN.id, Q.id);
+    return s.model.calls;
+  }
+
+  it("glm-5-4 offers only submit_forecast on the forced turn and all tools before", async () => {
+    const calls = await runWith("glm-5-4");
+    const last = calls[calls.length - 1];
+    expect(names(last)).toEqual(["submit_forecast"]);
+    expect(last.tool_choice).toBeUndefined();
+    expect(names(calls[0]).length).toBeGreaterThan(1);
+    expect(names(calls[0])).toContain("web_search");
+  });
+
+  it("claude-haiku-5-5 keeps the full tool list and forces tool_choice", async () => {
+    const calls = await runWith("claude-haiku-5-5");
+    const last = calls[calls.length - 1];
+    expect(last.tool_choice).toEqual({ type: "tool", name: "submit_forecast" });
+    expect(names(last).length).toBeGreaterThan(1);
+  });
+});

@@ -243,12 +243,10 @@ const MODEL_PRICES: Record<string, { input: bigint; output: bigint }> = {
   "claude-haiku-5-5": { input: 100_000n, output: 500_000n },
   "claude-sonnet-5-5": { input: 2_000_000n, output: 10_000_000n },
   "claude-opus-5-5": { input: 4_000_000n, output: 20_000_000n },
-  // TODO price from Verda console
-  "glm-5-4": { input: 1_000_000n, output: 4_000_000n },
-  // TODO price from Verda console
-  "kimi-k3-1-pro": { input: 1_000_000n, output: 4_000_000n },
-  // TODO price from Verda console
-  "deepseek-4-1-flash-1017": { input: 1_000_000n, output: 4_000_000n },
+  // Verda console, 3 Dec 2026
+  "glm-5-4": { input: 980_000n, output: 3_080_000n },
+  "kimi-k3-1-pro": { input: 2_000_000n, output: 10_000_000n },
+  "deepseek-4-1-flash-1017": { input: 75_000n, output: 300_000n },
 };
 
 /** Integer math only. Returns a 6-decimal string. Unknown model gives "0.000000". */

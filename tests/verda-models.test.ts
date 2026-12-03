@@ -49,6 +49,6 @@ describe("verda models", () => {
   });
 
   it("modelCostUsd for a Verda id", () => {
-    expect(modelCostUsd("glm-5-4", 1_000_000, 1_000_000)).toBe("5.000000");
+    expect(modelCostUsd("glm-5-4", 1_000_000, 1_000_000)).toBe("4.060000");
   });
 });

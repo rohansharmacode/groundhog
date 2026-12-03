@@ -3,7 +3,7 @@
 Short, honest answers. Numbers come from GATES.md and the code. If we did not measure it, we say so.
 
 1. Who pays for this, and how much?
-   Builders of prediction-market and trading agents, quant research teams, and AI labs that need evals that training data cannot contaminate. Credits cost 0.010 USD each (pack of 1,000 for 10 USD). A 100-question backtest is about 3.22 USD, extrapolated from 3.2 credits per question on one deployed run. No customer has paid yet.
+   Builders of prediction-market and trading agents, quant research teams, and AI labs that need evals that training data cannot contaminate. Credits cost 0.010 USD each (pack of 1,000 for 10 USD). A 100-question backtest is about 3.22 USD (estimate: 3.22 credits per question on one deployed run, 29 credits / 9 questions). No customer has paid yet.
 
 2. Why would Keenable not build this?
    Keenable sells the frozen web. We add the question sets, the scoring against a market baseline, the leak audit, the hosted runner and per-call credit billing. They could build it. We show the product shape.
@@ -24,7 +24,7 @@ Short, honest answers. Numbers come from GATES.md and the code. If we did not me
    The API answers 402 `insufficient_credits` with a CREEM checkout link, and the question is marked `paused_payment`. After payment the webhook credits the account and the run resumes. The 402 is tested on the deployed URL. The paid resume on the deployed URL is not.
 
 8. What is the margin?
-   Keenable costs 0.004 USD per call (G3). We charge 0.010 USD per credit. That is 60% before model tokens and payment fees, which we have not measured.
+   Keenable costs 0.004 USD per search (G3; page-read cost not measured). We charge 0.010 USD per credit. That is 60% before model tokens and payment fees, which we have not measured.
 
 9. Is this gambling or trading?
    No. We read public Polymarket data, read-only, as a baseline. No trade is placed. The agent cannot read prediction-market sites (`BLOCKED_HOSTS` in `lib/guard.ts`).

@@ -10,7 +10,7 @@ Built for the NS27 Arctic Express Ground Hack, 3 December 2026. Main track: Keen
 
 An agent that searches the web cannot be backtested, because the web already holds the answers. Quants call this lookahead bias. Date filters on normal search engines do not fix it.
 
-- arXiv 2602.00758: search with date filters leaked major post-cutoff content for 71% of questions on Google and 81% on DuckDuckGo. Leaked pages made the forecasts look better: Brier 0.10 with leaks against 0.24 with leak-free documents. (We read the abstract at https://arxiv.org/abs/2602.00758 on 3 December 2026.)
+- arXiv 2602.00758: search with date filters leaked major post-cutoff content for 71% of questions on Google and 81% on DuckDuckGo. Leaked pages made the forecasts look better: Brier 0.10 with leaks against 0.24 with leak-free documents. (Saved excerpts and URL: [docs/context/arxiv-2602.00758.md](docs/context/arxiv-2602.00758.md).)
 - FutureSearch, "Bench to the Future", arXiv 2506.21558: forecasting on a private frozen corpus with a fixed question list. This is the pastcasting method that Groundhog offers as a service.
 
 ## How it works
@@ -98,12 +98,12 @@ Only measured numbers. Sources: GATES.md (Phase 1 thin slice) and `lib/creem.ts`
 
 | Item | Value | Basis |
 |---|---|---|
-| Keenable cost per search or page | 0.004 USD | G3, `usage.cost` of a real call |
+| Keenable cost per search | 0.004 USD | G3, `usage.cost` of a real search call. Cost of a page read is not measured |
 | Credit price | 0.010 USD | Pack `pack_1k`: 1,000 credits for 10.00 USD (the only pack in the code) |
 | Gross margin per credit | 60% | (0.010 - 0.004) / 0.010, before model tokens and payment fees |
 | Credits per question, stub model | 1 | Local run, 20 questions, 20 credits, 0.08 USD Keenable cost. A stub makes one search, so this is a floor |
-| Credits per question, real model | about 3.2 | Deployed run: 29 credits for 9 done questions. The count includes part of one unfinished question, so treat it as rough |
-| Price of a 100-question backtest | about 3.22 USD | Extrapolated: 100 x 3.2 credits x 0.010 USD. Keenable cost about 1.29 USD |
+| Credits per question, real model (estimate) | about 3.22 | Deployed run: 29 credits / 9 done questions = 3.22. The count includes part of one unfinished question, so treat it as rough |
+| Price of a 100-question backtest (estimate) | about 3.22 USD | 100 x 3.22 credits x 0.010 USD = 3.22 USD. Keenable cost about 1.29 USD (322 credits x 0.004 USD), if every credit costs as much as a search |
 
 Not included: Anthropic model tokens, CREEM fees. We have not measured either. The 10,000-credit pack in the plan is not built.
 

@@ -60,8 +60,7 @@ export const mockApi: Api = {
         balance: String(balance), required: String(COST),
         checkout_url: "https://example.invalid/mock-checkout",
         packs: [
-          { id: "pack_small", credits: 100, price_usd: "5.00" },
-          { id: "pack_large", credits: 500, price_usd: "20.00" },
+          { id: "pack_1k", credits: 1000, price_usd: "10.00" },
         ],
       });
     }
@@ -91,10 +90,15 @@ export const mockApi: Api = {
       score: all ? score(r.run.mode, r.done) : null,
     };
   },
-  async checkout() {
-    // Mock payment completes by itself after 4 s.
-    setTimeout(() => { balance += 100; }, 4000);
+  async checkout(pack_id) {
+    // Mock payment completes by itself after 4 s. Same single pack as lib/creem.ts.
+    if (pack_id !== "pack_1k") throw new Error(`HTTP 400 on /checkout: unknown pack ${pack_id}`);
+    setTimeout(() => { balance += 1000; }, 4000);
     return { checkout_url: "https://example.invalid/mock-checkout" };
+  },
+  async confirmCheckout(checkout_id) {
+    if (!checkout_id.startsWith("ch_")) throw new Error("HTTP 400 on /checkout/confirm");
+    return { balance: String(balance) };
   },
 };
 

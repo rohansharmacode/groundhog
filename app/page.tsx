@@ -54,6 +54,8 @@ export default function Home() {
   const [focusQ, setFocusQ] = useState<string | null>(null);
   const [logOpen, setLogOpen] = useState(false);
   const toastId = useRef(0);
+  /** Packs from the last 402 body. The server lists packs only there. */
+  const lastPacks = useRef<PaymentRequired["packs"]>([]);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [query, setQuery] = useState("");
   const [keysOpen, setKeysOpen] = useState(false);
@@ -141,16 +143,18 @@ export default function Home() {
     return false;
   }
 
-  async function run() {
+  /** Start a run, or resume an existing one (after a CREEM checkout redirect). */
+  async function run(resume?: { id: string; mode: RunMode }) {
     if (busy) return;
     setError(null);
     setBusy(true);
     cancelled.current = false;
-    const m = mode;
+    const m = resume?.mode ?? mode;
+    if (resume) setMode(m);
     setTab(m);
     try {
       let id: string;
-      if (replay) {
+      if (replay && !resume) {
         id = REPLAY_IDS[m];
         if (!id) throw new Error("No replay run id set for this mode.");
         prevViews.current[m] = null;
@@ -158,10 +162,15 @@ export default function Home() {
         await refreshView(m, id);
         return;
       }
-      push("info", `POST /v1/runs set=${SET_ID} mode=${m} model=${MODEL}`);
-      const r = await api.createRun(SET_ID, m, MODEL);
-      id = r.id;
-      push("info", `run ${id} created. as_of=${r.as_of}${r.contaminated ? " CONTAMINATED" : ""}${r.model === STUB_MODEL_ID ? " model=stub (not a real result)" : ""}`);
+      if (resume) {
+        id = resume.id;
+        push("info", `resume ${id} after checkout`);
+      } else {
+        push("info", `POST /v1/runs set=${SET_ID} mode=${m} model=${MODEL}`);
+        const r = await api.createRun(SET_ID, m, MODEL);
+        id = r.id;
+        push("info", `run ${id} created. as_of=${r.as_of}${r.contaminated ? " CONTAMINATED" : ""}${r.model === STUB_MODEL_ID ? " model=stub (not a real result)" : ""}`);
+      }
       prevViews.current[m] = null;
       setViews((p) => ({ ...p, [m]: null }));
       setStarted((p) => ({ ...p, [m]: Date.now() }));
@@ -191,6 +200,7 @@ export default function Home() {
             push("warn", `402 payment_required on ${q.question_id}. balance=${e.body.balance} required=${e.body.required}`);
             setMarks((p) => [...p, { t: Date.now(), kind: "pause" }]);
             toast("warn", "Run paused: 402 payment required", `Balance ${e.body.balance}, next call needs ${e.body.required}`);
+            lastPacks.current = e.body.packs;
             setPay({ info: e.body, url: null, runId: id });
             const ok = await waitForPayment(e.body.required);
             setPay(null);
@@ -211,6 +221,40 @@ export default function Home() {
       setBusy(false);
     }
   }
+
+  // Back from CREEM checkout: /?run=<id>&checkout_id=<ch_...>&order_id=... Confirm once, then resume the run.
+  const confirmed = useRef(false);
+  useEffect(() => {
+    if (confirmed.current) return;
+    const u = new URL(window.location.href);
+    const cid = u.searchParams.get("checkout_id");
+    if (!cid) return;
+    confirmed.current = true;
+    const runId = u.searchParams.get("run");
+    for (const k of ["checkout_id", "order_id", "customer_id", "product_id", "subscription_id", "request_id", "signature", "run"]) u.searchParams.delete(k);
+    window.history.replaceState(null, "", u.pathname + (u.search ? u.search : "") + u.hash);
+    void (async () => {
+      try {
+        const r = await api.confirmCheckout(cid);
+        setBalance(r.balance);
+        push("info", `checkout ${cid} confirmed. balance=${r.balance}`);
+        toast("info", "Payment confirmed", `Balance ${r.balance} credits.`);
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        push("err", `checkout confirm failed: ${msg}`);
+        toast("err", "Could not confirm the payment", msg);
+      }
+      await refreshBalance();
+      if (!runId) return;
+      try {
+        const v = await api.getRun(runId);
+        if (v.run.status === "done") { prevViews.current[v.run.mode] = v; setViews((p) => ({ ...p, [v.run.mode]: v })); setTab(v.run.mode); setMode(v.run.mode); return; }
+        await runRef.current({ id: runId, mode: v.run.mode });
+      } catch (e) {
+        toast("err", "Could not resume the run", e instanceof Error ? e.message : String(e));
+      }
+    })();
+  }, [push, toast, refreshBalance]);
 
   // Ctrl or Cmd + Enter starts a run. Ctrl or Cmd + K opens the command palette.
   const runRef = useRef(run);
@@ -233,7 +277,7 @@ export default function Home() {
     const target = views[tab] ?? views.frozen ?? views.live;
     if (!target) return;
     try {
-      const c = await api.checkout(process.env.NEXT_PUBLIC_TOPUP_PACK ?? "pack_small", target.run.id);
+      const c = await api.checkout(process.env.NEXT_PUBLIC_TOPUP_PACK ?? lastPacks.current[0]?.id ?? "pack_1k", target.run.id);
       push("info", "checkout created");
       if (c.checkout_url.startsWith("https://")) window.open(c.checkout_url, "_blank", "noreferrer");
     } catch (e) {
@@ -407,7 +451,7 @@ export default function Home() {
           <span className="cr-u">credits</span>
           <button className="cr-add" onClick={topUp} disabled={!cur}>Top up</button>
         </div>
-        <button className={`go ${busy ? "busy" : ""}`} onClick={run} disabled={busy} title="Run (r)">
+        <button className={`go ${busy ? "busy" : ""}`} onClick={() => void run()} disabled={busy} title="Run (r)">
           {busy ? <><span className="dot running" />Running</> : <>Run backtest</>}
         </button>
       </header>

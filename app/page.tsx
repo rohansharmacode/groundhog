@@ -23,7 +23,7 @@ import { Shortcuts } from "./components/Shortcuts";
 import { gate, historyEntry, ledger, toCsv, upsertHistory, type HistoryEntry } from "./lib/derive";
 import { Num } from "./lib/useTween";
 import { Pick, SiteNav } from "./components/SiteNav";
-import { errText, MODELS, modelLabel, pub } from "./lib/public";
+import { errText, MODELS, modelLabel, pub, setLabel } from "./lib/public";
 import { useSets } from "./lib/useSets";
 import "./globals.css";
 
@@ -71,6 +71,7 @@ export default function Home() {
   /** Packs from the last 402 body. The server lists packs only there. */
   const lastPacks = useRef<PaymentRequired["packs"]>([]);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
+  const [introOpen, setIntroOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [keysOpen, setKeysOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -79,6 +80,7 @@ export default function Home() {
     let h: HistoryEntry[] = [];
     try { const x = JSON.parse(localStorage.getItem("groundhog.history") ?? "[]"); if (Array.isArray(x)) h = x; } catch { /* ignore */ }
     setHistory(h);
+    try { setIntroOpen(localStorage.getItem("groundhog.intro") !== "off"); } catch { setIntroOpen(true); }
     // A checkout return restores its own run.
     if (new URL(window.location.href).searchParams.get("checkout_id")) return;
     const pick = (m: RunMode) => h.find((e) => e.mode === m && !e.replay);
@@ -344,7 +346,8 @@ export default function Home() {
   const calls = qs.reduce((s, q) => s + q.queries.length, 0);
   const paused = qs.some((q) => q.status === "paused_payment") || (pay !== null && pay.runId === cur?.run.id);
   const st = started[tab];
-  const elapsed = st ? (ended[tab] ?? now) - st : 0;
+  const elapsed = st ? (ended[tab] ?? now) - st : null;
+  const elapsedText = elapsed === null ? "–" : dur(elapsed);
   const stub = cur?.run.model === STUB_MODEL_ID;
   const runStatus = paused ? "paused" : cur?.run.status ?? "idle";
   const score = cur?.score ?? null;
@@ -458,14 +461,14 @@ export default function Home() {
     { k: "Brier score", v: score ? <Num value={score.brier_agent_all} digits={3} ms={900} /> : "–", tip: "Average squared error of the forecasts. 0 is perfect, 0.25 is a coin flip. Lower is better.",
       s: diff === null ? (score ? `n ${score.n_all}` : "Shown when the run is done") : leaked > 0 ? "Not trusted: read pages after the cutoff" : diff >= 0 ? `${diff.toFixed(3)} better than market` : `${(-diff).toFixed(3)} worse than market`,
       cls: diff === null ? "" : leaked > 0 ? "warn" : diff >= 0 ? "good" : "bad" },
-    { k: "Market Brier", v: bm !== null ? bm.toFixed(3) : "–", s: score ? `${score.n_market} questions with a price` : "The baseline to beat", tip: "Brier score of the prediction market price at the cutoff. The agent should beat this." },
+    { k: "Market Brier", v: bm !== null ? bm.toFixed(3) : "–", s: score ? `${score.n_market} ${score.n_market === 1 ? "question" : "questions"} with a price` : "The baseline to beat", tip: "Brier score of the prediction market price at the cutoff. The agent should beat this." },
     { k: "Beat market", v: score ? `${score.beat_market_count}/${score.n_market}` : "–", s: score ? (leaked > 0 ? "Inflated by leaked pages" : "closer to the outcome") : "Shown when the run is done", tip: "Questions where the agent was closer to the outcome than the market.",
       cls: score && score.n_market ? (leaked > 0 ? "warn" : score.beat_market_count * 2 >= score.n_market ? "good" : "bad") : "" },
-    { k: "Pages after cutoff", v: <Num value={leaked} />, tip: "Pages the agent read that were published after the cutoff. On the frozen web this must be 0.",
-      s: served ? (leaked > 0 ? `${leakPct}% of ${served} pages leaked` : `0 of ${served} pages, sealed`) : "Should stay at 0",
+    { k: "Pages after cutoff", v: <Num value={leaked} />, tip: "Pages the agent read that were captured after the cutoff. On the frozen web this must be 0.",
+      s: served ? (leaked > 0 ? `${leakPct}% of ${served} ${served === 1 ? "page" : "pages"} leaked` : `0 of ${served} ${served === 1 ? "page" : "pages"}, sealed`) : "Should stay at 0",
       cls: served ? (leaked > 0 ? "bad" : "good") : "" },
-    { k: "Pages read", v: <Num value={served} />, s: `${calls} searches`, tip: "Pages served to the agent, and how many web searches it ran." },
-    { k: "Elapsed", v: dur(elapsed), s: rate > 0 ? `${rate.toFixed(0)} credits a minute` : "idle", tip: "Wall time of this run and the current credit burn rate.", cls: rate > 0 ? "live" : "" },
+    { k: "Pages read", v: <Num value={served} />, s: `${calls} ${calls === 1 ? "search" : "searches"}`, tip: "Pages served to the agent, and how many web searches it ran." },
+    { k: "Elapsed", v: elapsedText, s: rate > 0 ? `${rate.toFixed(0)} credits a minute` : "idle", tip: "Wall time of this run and the current credit burn rate.", cls: rate > 0 ? "live" : "" },
     { k: "Credits spent", v: score ? <Num value={score.credits_spent} /> : spentLive !== null ? <Num value={spentLive} /> : "–", s: score ? "$" + Number(score.keenable_cost_usd).toFixed(3) + " search cost" : spentLive !== null ? "so far, from the balance" : "1 credit per search or page", tip: "CREEM credits this run used, and what the searches cost us." },
     { k: "Balance", v: Number.isFinite(balNum) ? <Num value={balNum} /> : balance, s: balNum <= 0 ? "Empty. Top up to run" : balNum < 20 ? "Low. Top up soon" : "Enough to run", tip: "Prepaid credits left on the account.",
       cls: balNum <= 0 ? "bad" : balNum < 20 ? "warn" : "good" },
@@ -479,7 +482,7 @@ export default function Home() {
     const lk = b?.docs_leaked ?? 0, fk = a?.docs_leaked ?? 0;
     return {
       tone: lk > 0 || fk > 0 ? "bad" : "good", step: 3,
-      title: fk > 0 ? `The frozen web leaked ${fk} pages from after the cutoff` : lk > 0 ? `The live web leaked ${lk} pages from after the cutoff` : "No leaks on either web",
+      title: fk > 0 ? `The frozen web leaked ${fk} ${fk === 1 ? "page" : "pages"} captured after the cutoff` : lk > 0 ? `The live web leaked ${lk} ${lk === 1 ? "page" : "pages"} captured after the cutoff` : "No leaks on either web",
       body: `Frozen Brier ${a ? a.brier_agent_all.toFixed(3) : "–"} is the honest score. Live Brier ${b ? b.brier_agent_all.toFixed(3) : "–"} ${lk > 0 ? "looks better only because it read the future." : "matches it."}`,
       act: { label: "Open comparison", run: goCompare },
     };
@@ -559,6 +562,16 @@ export default function Home() {
       </header>
 
       <main className="page">
+        {introOpen && (
+          <div className="intro">
+            <div className="intro-t">
+              <b>Backtest an AI agent on the web as it was on <span className="intro-date">{setLabel(asOf)}</span>.</b>
+              <span>Questions resolved after that date, so the agent can not look up the answer. A live-web run of the same agent is the control.</span>
+              <a className="lnk intro-ex" href={`/leaks?set=${SET_ID}`}>See a finished frozen and live pair</a>
+            </div>
+            <button className="btn sm" onClick={() => { setIntroOpen(false); try { localStorage.setItem("groundhog.intro", "off"); } catch { /* ignore */ } }} aria-label="Dismiss">Dismiss</button>
+          </div>
+        )}
         {labels.length > 0 && <div className="flags">{labels.map(([t, k]) => <span key={t} className={`tag ${k}`}><Glyph kind={(k === "bad" ? "leak" : k === "warn" ? "warn" : "info") as GlyphKind} />{t}</span>)}</div>}
         {error && <div className="err" onClick={() => setError(null)} title="Click to dismiss">{error}</div>}
         <div className={`next ${next.tone}`}>
@@ -581,7 +594,7 @@ export default function Home() {
                 {paused ? "Paused for payment" : runStatus === "running" ? "Running" : runStatus === "done" ? "Finished" : "No run yet"}
               </span>
             </div>
-            <div className="run-sub"><span>{cur ? <><Num value={done} /> of {qs.length} questions</> : <>Press <span className="kbd">r</span> to run</>}</span><span className="num">{dur(elapsed)}</span></div>
+            <div className="run-sub"><span>{cur ? <><Num value={done} /> of {qs.length} {qs.length === 1 ? "question" : "questions"}</> : <>Press <span className="kbd">r</span> to run</>}</span><span className="num">{elapsedText}</span></div>
             <div className="barcode">
               {(qs.length ? qs : Array.from({ length: 12 }, () => null)).map((q, i) => (
                 <span key={i} className={`${q?.status ?? ""} ${q && selId === q.question_id ? "focus" : ""}`} title={q ? `${q.question_id}: ${q.status.replace("_", " ")}` : ""}

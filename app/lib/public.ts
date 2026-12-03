@@ -28,11 +28,15 @@ export interface Leaderboard { set_id: string; models: LbModel[] }
 
 export interface LeakDoc { url: string; title: string | null; host: string; published_at: string | null; acquired_at: string | null; times_served: number }
 export interface LeakQuestion {
-  question_id: string; text: string; frozen_docs: number; frozen_post_cutoff: number; live_docs: number; live_post_cutoff: number;
+  question_id: string; text: string;
+  /** Resolved outcome, market price at the cutoff, and each run's forecast. Null when missing. */
+  outcome?: 0 | 1 | null; market_prob?: number | null; frozen_prob?: number | null; live_prob?: number | null;
+  frozen_docs: number; frozen_post_cutoff: number; live_docs: number; live_post_cutoff: number;
   top_live_leaks: LeakDoc[];
 }
 export interface Leaks {
   set_id: string; ready: boolean; model?: string; frozen_share_id?: string | null; live_share_id?: string | null; as_of?: string;
+  frozen_brier?: number | null; live_brier?: number | null; market_brier?: number | null; n_scored?: number;
   questions: LeakQuestion[];
   totals?: { frozen_docs: number; frozen_post_cutoff: number; live_docs: number; live_post_cutoff: number };
 }

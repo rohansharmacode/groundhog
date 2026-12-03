@@ -82,8 +82,11 @@ function rollingStore(): Record<string, { model: string; sets: string[]; t0: num
 async function leaks(set: string, model?: string): Promise<Leaks> {
   if (set === "2026-10-01-mixed") return { set_id: set, ready: false, questions: [] };
   const v = await mockApi.getRun("replay_live");
+  const fv = await mockApi.getRun("replay_frozen");
   const qs = v.questions.map((q, i) => ({
     question_id: q.question_id, text: q.text,
+    outcome: q.outcome, market_prob: q.market_prob_at_as_of,
+    frozen_prob: fv.questions[i]?.probability ?? null, live_prob: q.probability,
     frozen_docs: 6, frozen_post_cutoff: 0,
     live_docs: 6 + (q.docs_leaked > 0 ? 3 : 0), live_post_cutoff: q.docs_leaked,
     top_live_leaks: q.hosts.slice(0, Math.min(3, q.docs_leaked)).map((h, k) => ({
@@ -94,6 +97,8 @@ async function leaks(set: string, model?: string): Promise<Leaks> {
   const sum = (f: (x: (typeof qs)[number]) => number) => qs.reduce((a, x) => a + f(x), 0);
   return {
     set_id: set, ready: true, model: model ?? "claude-haiku-5-5", frozen_share_id: "shr_mock", live_share_id: null, as_of: v.run.as_of,
+    frozen_brier: fv.score?.brier_agent_all ?? null, live_brier: v.score?.brier_agent_all ?? null, market_brier: fv.score?.brier_market ?? null,
+    n_scored: fv.score?.n_all,
     questions: qs,
     totals: { frozen_docs: sum((x) => x.frozen_docs), frozen_post_cutoff: 0, live_docs: sum((x) => x.live_docs), live_post_cutoff: sum((x) => x.live_post_cutoff) },
   };

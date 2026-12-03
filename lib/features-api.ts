@@ -350,9 +350,16 @@ export async function getLeaks(req: Request, deps: FeatureDeps): Promise<Respons
   const pair = pickLeakPair(await deps.doneRuns(setId!), setId!, model);
   if (!pair) return Response.json({ set_id: setId, ready: false, questions: [] });
 
-  const [fRows, lRows, fT, lT] = await Promise.all([
+  const [fRows, lRows, fT, lT, fcs] = await Promise.all([
     deps.sourceRows(pair.frozen.id), deps.sourceRows(pair.live.id), deps.transcripts(pair.frozen.id), deps.transcripts(pair.live.id),
+    deps.forecasts([pair.frozen.id, pair.live.id]),
   ]);
+  const noAudit = { docs_served: 0, docs_leaked: 0, credits_spent: 0, keenable_cost_usd: "0" };
+  const fF = fcs.filter((f) => f.run_id === pair.frozen.id);
+  const lF = fcs.filter((f) => f.run_id === pair.live.id);
+  const fS = scoreRun(qs, fF, noAudit);
+  const lS = scoreRun(qs, lF, noAudit);
+  const pOf = (fs: Forecast[], id: string) => fs.find((f) => f.question_id === id)?.probability ?? null;
   const frozen = buildSources(pair.frozen, fRows, fT);
   const live = buildSources(pair.live, lRows, lT);
   const totals = { frozen_docs: 0, frozen_post_cutoff: 0, live_docs: 0, live_post_cutoff: 0 };
@@ -377,6 +384,10 @@ export async function getLeaks(req: Request, deps: FeatureDeps): Promise<Respons
       const row = {
         question_id: q.id,
         text: q.text,
+        outcome: q.outcome,
+        market_prob: q.market_prob_at_as_of,
+        frozen_prob: pOf(fF, q.id),
+        live_prob: pOf(lF, q.id),
         frozen_docs: f.length,
         frozen_post_cutoff: f.filter((d) => !d.before_cutoff).length,
         live_docs: l.length,
@@ -392,7 +403,13 @@ export async function getLeaks(req: Request, deps: FeatureDeps): Promise<Respons
   return Response.json({
     set_id: setId, ready: true, model: pair.live.model,
     frozen_share_id: pair.frozen.share_id ?? null, live_share_id: pair.live.share_id ?? null,
-    as_of: pair.frozen.as_of, questions, totals,
+    as_of: pair.frozen.as_of,
+    frozen_brier: fS.n_all ? fS.brier_agent_all : null,
+    live_brier: lS.n_all ? lS.brier_agent_all : null,
+    // Market Brier over the questions that have a market price and a frozen forecast.
+    market_brier: fS.brier_market,
+    n_scored: fS.n_all,
+    questions, totals,
   });
 }
 

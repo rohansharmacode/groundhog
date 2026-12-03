@@ -40,12 +40,22 @@ export interface Api {
   checkout(pack_id: string, run_id: string): Promise<CheckoutResponse>;
 }
 
+export class RetryableError extends Error {
+  constructor(public retryAfter: number, path: string) {
+    super(`HTTP 503 on ${path}`);
+  }
+}
+
 async function http<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(BASE + path, {
     ...init,
     headers: { "content-type": "application/json" },
   });
   if (res.status === 402) throw new PaymentRequiredError((await res.json()) as PaymentRequired);
+  if (res.status === 503) {
+    const ra = Number(res.headers.get("retry-after"));
+    throw new RetryableError(Number.isFinite(ra) && ra > 0 ? ra : 2, path);
+  }
   if (!res.ok) throw new Error(`HTTP ${res.status} on ${path}`);
   return (await res.json()) as T;
 }

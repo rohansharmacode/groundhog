@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PaymentRequired, RunMode } from "../lib/types";
 import { MOCK_SET } from "./lib/mock";
-import { api, MOCK, PaymentRequiredError, type RunView } from "./lib/api";
+import { api, MOCK, PaymentRequiredError, RetryableError, type RunView } from "./lib/api";
 import { creditsAtLeast } from "./lib/credits";
 import { asOfLabel, dur, pct, STUB_MODEL_ID } from "./lib/format";
 import { PaymentDialog } from "./components/PaymentDialog";
@@ -13,7 +13,7 @@ import { EventLog, type LogLine } from "./components/EventLog";
 import "./globals.css";
 
 const SET_ID = MOCK ? MOCK_SET.id : (process.env.NEXT_PUBLIC_SET_ID ?? "2026-09-01-mixed");
-const MODEL = process.env.NEXT_PUBLIC_MODEL ?? "claude-sonnet-4-5";
+const MODEL = process.env.NEXT_PUBLIC_MODEL ?? "claude-haiku-5-5";
 const REPLAY_IDS: Record<RunMode, string> = MOCK
   ? { frozen: "replay_frozen", live: "replay_live" }
   : {
@@ -129,6 +129,7 @@ export default function Home() {
       for (const q of v.questions) {
         if (cancelled.current) break;
         if (v.questions.find((x) => x.question_id === q.question_id)?.status === "done") continue;
+        let retries = 0;
         for (;;) {
           try {
             push("dbg", `POST execute ${q.question_id}`);
@@ -137,6 +138,12 @@ export default function Home() {
             try { await exec; } finally { clearInterval(poll); }
             break;
           } catch (e) {
+            if (e instanceof RetryableError && retries < 3) {
+              retries++;
+              push("warn", `503 on ${q.question_id}. retry ${retries}/3 in ${e.retryAfter}s`);
+              await new Promise((r) => setTimeout(r, e.retryAfter * 1000));
+              continue;
+            }
             if (!(e instanceof PaymentRequiredError)) throw e;
             push("warn", `402 payment_required on ${q.question_id}. balance=${e.body.balance} required=${e.body.required}`);
             setMarks((p) => [...p, { t: Date.now(), kind: "pause" }]);

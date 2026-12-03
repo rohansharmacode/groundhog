@@ -26,16 +26,19 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string; qi
       case "payment_required":
         return Response.json(out.body, { status: 402 });
       case "retry":
+        console.error(`execute retry run=${id} qid=${qid} message=${out.message}`);
         return Response.json({ error: "retry", retryable: true }, { status: 503, headers: { "retry-after": "2" } });
       case "busy":
         return Response.json({ error: "busy" }, { status: 409 });
       case "not_found":
         return Response.json({ error: "not_found" }, { status: 404 });
       case "error":
+        console.error(`execute error run=${id} qid=${qid} message=${out.message}`);
         return Response.json({ error: "runner_error" }, { status: 500 });
     }
   } catch (e) {
     if (e instanceof RunnerNotWiredError) return Response.json({ error: "not_wired" }, { status: 501 });
+    console.error(`execute exception run=${id} qid=${qid} message=${e instanceof Error ? e.message : String(e)}`);
     return Response.json({ error: "internal" }, { status: 500 });
   }
 }

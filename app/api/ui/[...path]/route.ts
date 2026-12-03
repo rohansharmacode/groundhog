@@ -2,7 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { hydrateEnvFromSettings } from "../../../../lib/settings";
 
 // Same-origin proxy for the browser. Adds the server-side demo key. The key never reaches the client.
-const ALLOWED = [/^account$/, /^runs$/, /^runs\/[\w-]+$/, /^runs\/[\w-]+\/questions\/[\w-]+\/execute$/, /^checkout$/, /^checkout\/confirm$/];
+const ALLOWED = [/^account$/, /^runs$/, /^runs\/[\w-]+$/, /^runs\/[\w-]+\/questions\/[\w-]+\/execute$/, /^checkout$/, /^checkout\/confirm$/,
+  // v2 owner routes. Public v2 routes (sets, leaderboard, leaks, analytics, keys, public reports) are called on /v1 directly.
+  /^runs\/[\w-]+\/share$/, /^rolling$/, /^rolling\/[\w-]+$/];
 
 async function proxy(req: NextRequest, ctx: { params: Promise<{ path: string[] }> }) {
   const { path } = await ctx.params;

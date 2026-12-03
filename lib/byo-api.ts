@@ -6,6 +6,7 @@
 import { createHash } from "node:crypto";
 import { rejectCallerAsOf, capRationale } from "./frozen-input";
 import { isBlockedUrl } from "./guard";
+import { BYO_QUESTION_ID } from "./db";
 import { creditsFor } from "./meter";
 import {
   CONTROL_FETCH_MAX_AGE_HOURS,
@@ -27,7 +28,7 @@ export interface ByoDeps {
 }
 
 /** question_id used for tool calls that name no question. No question row has it, so a 402 pauses nothing. */
-export const BYO_QUESTION_ID = "_byo";
+export { BYO_QUESTION_ID };
 
 const ID_RE = /^[A-Za-z0-9_.-]{1,128}$/;
 const KEY_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -61,17 +62,21 @@ async function ownedRun(deps: ByoDeps, accountId: string, runId: unknown): Promi
  * Run-scoped tool_use_id. The caller may send an Idempotency-Key header. Without one, the key is a hash of
  * the request, so the same request in the same run bills once and returns the stored result.
  */
-function toolUseId(req: Request, kind: ToolCallKind, canonical: unknown): string | Response {
+function toolUseId(req: Request, kind: ToolCallKind, requestHash: string): string | Response {
   const header = req.headers.get("idempotency-key");
   if (header !== null) {
     if (!KEY_RE.test(header)) return bad("invalid_idempotency_key", "Use 1 to 64 characters: letters, digits, _ and -.");
     return `byo_${kind}_${header}`;
   }
-  const h = createHash("sha256").update(JSON.stringify(canonical), "utf8").digest("hex").slice(0, 32);
-  return `byo_${kind}_h${h}`;
+  return `byo_${kind}_h${requestHash}`;
 }
 
-type Prepared = { run: Run; questionId: string; toolUseId: string };
+/** sha256 of the request fields that change the result. Stored with the result, so a reused key is checked. */
+function hashRequest(canonical: unknown): string {
+  return createHash("sha256").update(JSON.stringify(canonical), "utf8").digest("hex").slice(0, 32);
+}
+
+type Prepared = { run: Run; questionId: string; toolUseId: string; requestHash: string };
 
 async function prepare(
   req: Request,
@@ -91,13 +96,14 @@ async function prepare(
     if (!(await deps.runner.db.getRunQuestion(run.id, body.question_id))) return notFound();
     questionId = body.question_id;
   }
-  const id = toolUseId(req, kind, { ...canonical, question_id: questionId });
+  const requestHash = hashRequest({ ...canonical, kind, question_id: questionId });
+  const id = toolUseId(req, kind, requestHash);
   if (id instanceof Response) return id;
-  return { run, questionId, toolUseId: id };
+  return { run, questionId, toolUseId: id, requestHash };
 }
 
 /** Meter call, leak audit rows, and the HTTP mapping of the outcome. */
-async function metered<T>(
+async function metered<T extends object>(
   deps: ByoDeps,
   p: Prepared,
   kind: ToolCallKind,
@@ -105,15 +111,20 @@ async function metered<T>(
   call: () => Promise<{ result: T; costUsd: string | null; served?: ServedRow[] }>,
 ): Promise<Response> {
   let served: ServedRow[] | undefined;
-  const out = await deps.runner.meter.call<T>(
+  const out = await deps.runner.meter.call<T & { request_hash?: string }>(
     { accountId: p.run.account_id, runId: p.run.id, questionId: p.questionId, toolUseId: p.toolUseId, kind, credits, claimToken: null },
     async () => {
       const r = await call();
       served = r.served;
-      return { result: r.result, cost_usd: r.costUsd };
+      return { result: { ...r.result, request_hash: p.requestHash }, cost_usd: r.costUsd };
     },
   );
   if (out.ok) {
+    const { request_hash: storedHash, ...result } = out.result as Record<string, unknown>;
+    // A replay bills nothing. A key reused with a different body gets no stored result.
+    if (out.replayed && storedHash !== undefined && storedHash !== p.requestHash) {
+      return Response.json({ error: "idempotency_key_mismatch" }, { status: 409 });
+    }
     if (!out.replayed && served && served.length > 0) {
       try {
         await deps.runner.db.saveServedDocuments(served.map((d) => ({ ...d, tool_call_id: out.tool_call_id })));
@@ -122,7 +133,7 @@ async function metered<T>(
       }
     }
     return Response.json(
-      { ...(out.result as object), credits_charged: out.credits_charged, tool_call_id: out.tool_call_id, replayed: out.replayed },
+      { ...result, credits_charged: out.credits_charged, tool_call_id: out.tool_call_id, replayed: out.replayed },
       { status: 200 },
     );
   }

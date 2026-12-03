@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { CreemError, type CreemLedger, type CreemTransaction } from "../lib/creem";
-import { DEBIT_TIMEOUT_MS, type MoneyStore } from "../lib/db";
+import { DEBIT_TIMEOUT_MS, isFreshByoCall, type MoneyStore } from "../lib/db";
 import type { AccountRow, RunQuestionStatus, ToolCall } from "../lib/types";
 
 export function fixture<T = unknown>(name: string): T {
@@ -101,7 +101,8 @@ export class FakeStore implements MoneyStore {
   inFlight = new Set<string>();
   async listOpenToolCalls(accountId: string) {
     return [...this.toolCalls.values()].filter(
-      (t) => this.runAccount.get(t.run_id) === accountId && (t.state === "reserved" || t.state === "debited") && !this.inFlight.has(`${t.run_id}:${t.question_id}`),
+      (t) => this.runAccount.get(t.run_id) === accountId && (t.state === "reserved" || t.state === "debited") && !this.inFlight.has(`${t.run_id}:${t.question_id}`) &&
+        !isFreshByoCall(t.id, t.question_id, this.createdAt.get(t.id) ?? 0, Date.now()),
     );
   }
   async listOpenToolCallsOfQuestion(runId: string, questionId: string) {

@@ -99,7 +99,21 @@ const LEASE_MS = 5 * 60 * 1000;
 /** A reserved row older than this has no CREEM debit in flight. See setBalance. */
 export const DEBIT_TIMEOUT_MS = CREEM_TIMEOUT_MS;
 
-const TOOL_CALL_COLS = "id, run_id, question_id, kind, credits, keenable_cost_usd::text AS keenable_cost_usd, state, result";
+/** question_id of a bring-your-own tool call that names no question (lib/byo-api.ts). */
+export const BYO_QUESTION_ID = "_byo";
+/** Every bring-your-own tool_use_id starts with byo_, so the key {run_id}:{question_id}:byo_... holds this. */
+export const BYO_KEY_MARK = ":byo_";
+
+/**
+ * A bring-your-own call has no question lease. Recovery at run start must not touch it while it can still be
+ * in flight, so a BYO row younger than LEASE_MS is skipped. Same rule as the SQL in listOpenToolCalls.
+ */
+export function isFreshByoCall(id: string, questionId: string, createdAtMs: number, nowMs: number): boolean {
+  const byo = questionId === BYO_QUESTION_ID || id.includes(BYO_KEY_MARK);
+  return byo && nowMs - createdAtMs < LEASE_MS;
+}
+
+const TOOL_CALL_COLS ="id, run_id, question_id, kind, credits, keenable_cost_usd::text AS keenable_cost_usd, state, result";
 
 export const pgStore: MoneyStore = {
   async getAccount(id) {
@@ -180,8 +194,9 @@ export const pgStore: MoneyStore = {
        FROM tool_calls t JOIN runs r ON r.id = t.run_id
        LEFT JOIN run_questions q ON q.run_id = t.run_id AND q.question_id = t.question_id
        WHERE r.account_id = $1 AND t.state IN ('reserved', 'debited')
-         AND NOT (q.status = 'running' AND q.claimed_at IS NOT NULL AND q.claimed_at > now() - $2::int * interval '1 millisecond')`,
-      [accountId, LEASE_MS],
+         AND NOT (q.status = 'running' AND q.claimed_at IS NOT NULL AND q.claimed_at > now() - $2::int * interval '1 millisecond')
+         AND NOT ((t.question_id = $3 OR strpos(t.id, $4) > 0) AND t.created_at > now() - $2::int * interval '1 millisecond')`,
+      [accountId, LEASE_MS, BYO_QUESTION_ID, BYO_KEY_MARK],
     );
     return r.rows;
   },

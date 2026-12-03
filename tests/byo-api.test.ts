@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { frozenFetch, frozenSearch, submitForecast, type ByoDeps } from "../lib/byo-api";
-import { meteredCall, type MeterDeps } from "../lib/meter";
+import { isFreshByoCall } from "../lib/db";
+import { meteredCall, recoverAccount, type MeterDeps } from "../lib/meter";
+import { LEASE_MS } from "../lib/runner";
 import type { RunnerDb, RunnerDeps, RunnerKeenable, RunnerRunQuestion } from "../lib/runner";
 import type { Forecast, Question, Run } from "../lib/types";
 import { FakeCreem, FakeStore } from "./fakes";
@@ -61,7 +63,7 @@ function setup(balance: number) {
     model: { createMessage: async () => { throw new Error("no model"); } },
   } as RunnerDeps;
   const deps: ByoDeps = { runner, authenticate: async (r) => (r.headers.get("authorization") === "Bearer gh_test" ? { id: RUN.account_id } : null) };
-  return { deps, store, creem, calls, balance: () => store.accounts.get(RUN.account_id)!.balance_cached };
+  return { deps, mdeps, store, creem, calls, balance: () => store.accounts.get(RUN.account_id)!.balance_cached };
 }
 
 function post(body: unknown, headers: Record<string, string> = {}): Request {
@@ -154,6 +156,48 @@ describe("bring-your-own routes (section 10)", () => {
     expect(t.calls).toHaveLength(0);
     expect(t.store.toolCalls.size).toBe(0);
     expect(t.balance()).toBe(5);
+  });
+
+  it("returns 409 idempotency_key_mismatch when a key is reused with a different body, and bills nothing", async () => {
+    const t = setup(5);
+    const a = await frozenSearch(post({ run_id: RUN.id, query: "x" }, { "idempotency-key": "k1" }), t.deps);
+    expect(a.status).toBe(200);
+    const ab = await a.json();
+    expect(ab.credits_charged).toBe(1);
+    expect(ab).not.toHaveProperty("request_hash");
+    const b = await frozenSearch(post({ run_id: RUN.id, query: "y" }, { "idempotency-key": "k1" }), t.deps);
+    expect(b.status).toBe(409);
+    expect(await b.json()).toEqual({ error: "idempotency_key_mismatch" });
+    const c = await frozenSearch(post({ run_id: RUN.id, query: "x", max_results: 2 }, { "idempotency-key": "k1" }), t.deps);
+    expect(c.status).toBe(409);
+    expect(t.calls).toHaveLength(1);
+    expect(t.balance()).toBe(4);
+    expect([...t.creem.byKey.values()].filter((x) => !x.reversal_of)).toHaveLength(1);
+  });
+
+  it("run-start recovery skips a BYO call younger than LEASE_MS and recovers it after", async () => {
+    const t = setup(5);
+    expect(await t.store.reserveBalance(RUN.account_id, 2)).toBe(true);
+    const row = { run_id: RUN.id, kind: "search" as const, credits: 1, keenable_cost_usd: null, state: "reserved" as const, result: null };
+    const byo = `${RUN.id}:_byo:byo_search_k1`;
+    const byoQ = `${RUN.id}:${Q.id}:byo_search_k2`;
+    await t.store.insertToolCall({ ...row, id: byo, question_id: "_byo" });
+    await t.store.insertToolCall({ ...row, id: byoQ, question_id: Q.id });
+    t.creem.balances.set(CREEM_ACC, 3);
+    await recoverAccount(t.mdeps, RUN.account_id);
+    expect(t.store.toolCalls.has(byo)).toBe(true);
+    expect(t.store.toolCalls.has(byoQ)).toBe(true);
+
+    t.store.createdAt.set(byo, Date.now() - LEASE_MS - 1);
+    t.store.createdAt.set(byoQ, Date.now() - LEASE_MS - 1);
+    await recoverAccount(t.mdeps, RUN.account_id);
+    expect(t.store.toolCalls.has(byo)).toBe(false);
+    expect(t.store.toolCalls.has(byoQ)).toBe(false);
+
+    const now = Date.now();
+    expect(isFreshByoCall("run_1:q_1:toolu_1", "q_1", now, now)).toBe(false);
+    expect(isFreshByoCall("run_1:_byo:byo_fetch_h1", "_byo", now - LEASE_MS + 1000, now)).toBe(true);
+    expect(isFreshByoCall("run_1:q_1:byo_fetch_h1", "q_1", now - LEASE_MS, now)).toBe(false);
   });
 
   it("rejects a URL as query and a blocked host", async () => {

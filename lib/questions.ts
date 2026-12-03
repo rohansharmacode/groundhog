@@ -2,6 +2,8 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { Question } from "./types";
 
+const QUESTIONS_DIR = path.join(process.cwd(), "data/questions");
+
 /** Parses a question set file. One JSON object per line. Throws on a bad line. */
 export function parseQuestions(text: string): Question[] {
   const out: Question[] = [];
@@ -23,7 +25,7 @@ export function parseQuestions(text: string): Question[] {
 
 export async function loadQuestionSet(setId: string): Promise<Question[]> {
   if (!/^[A-Za-z0-9_-]+$/.test(setId)) throw new Error("invalid set id");
-  const file = path.join(process.cwd(), "data", "questions", `${setId}.jsonl`);
+  const file = path.join(QUESTIONS_DIR, `${setId}.jsonl`);
   return parseQuestions(await readFile(file, "utf8"));
 }
 

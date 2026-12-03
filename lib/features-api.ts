@@ -12,7 +12,7 @@ import { isValidId } from "./guard";
 import { invalidModel, isAllowedModel } from "./models";
 import type { RunData } from "./runner-db";
 import { buildRunView } from "./run-view";
-import { scoreRun } from "./score";
+import { brier, scoreRun } from "./score";
 import type { AccountRow, Forecast, Question, Run } from "./types";
 
 export { ALLOWED_MODELS, invalidModel, isAllowedModel, parseModel } from "./models";
@@ -50,6 +50,8 @@ export interface FeatureDeps {
   /** Runs on the set where every question is done (and at least one exists), model not stub. Newest first. */
   doneRuns(setId: string): Promise<DoneRun[]>;
   forecasts(runIds: string[]): Promise<Forecast[]>;
+  /** Settled credits per run id (sum of tool_calls.credits). A run with no calls may be missing. */
+  creditsByRun(runIds: string[]): Promise<Map<string, number>>;
   sourceRows(runId: string): Promise<SourceRow[]>;
   /** question_id to transcript, for every question of the run. */
   transcripts(runId: string): Promise<Map<string, unknown[]>>;
@@ -117,6 +119,126 @@ export async function getLeaderboard(req: Request, deps: FeatureDeps): Promise<R
   const ids = runs.filter((r) => r.mode === "frozen" && isAllowedModel(r.model) && !r.contaminated).map((r) => r.id);
   const fs = ids.length ? await deps.forecasts(ids) : [];
   return Response.json(buildLeaderboard(setId!, qs, runs, fs));
+}
+
+/* ---------- A2. Analytics: calibration and cost-vs-accuracy frontier ---------- */
+
+export const CALIBRATION_BINS = 10;
+
+export interface CalibrationBin {
+  /** 0 to 9. Bin i holds probabilities from i/10 up to (i+1)/10. The last bin includes 1. */
+  bin: number;
+  lo: number;
+  hi: number;
+  count: number;
+  /** Null when count is 0. */
+  mean_forecast: number | null;
+  /** Share of outcomes that were 1. Null when count is 0. */
+  observed_frequency: number | null;
+}
+
+export interface FrontierEntry {
+  model: string;
+  runs: number;
+  questions: number;
+  mean_brier: number;
+  mean_credits_per_run: number;
+  mean_credits_per_question: number;
+  pareto: boolean;
+}
+
+/** Ten bins of (probability, outcome) pairs. Empty bins stay in the list with null means. */
+export function calibrationBins(pairs: { p: number; outcome: 0 | 1 }[]): CalibrationBin[] {
+  const acc = Array.from({ length: CALIBRATION_BINS }, () => ({ n: 0, sumP: 0, sumO: 0 }));
+  for (const x of pairs) {
+    const i = Math.min(CALIBRATION_BINS - 1, Math.max(0, Math.floor(x.p * CALIBRATION_BINS)));
+    acc[i].n++;
+    acc[i].sumP += x.p;
+    acc[i].sumO += x.outcome;
+  }
+  return acc.map((a, i) => ({
+    bin: i,
+    lo: i / CALIBRATION_BINS,
+    hi: (i + 1) / CALIBRATION_BINS,
+    count: a.n,
+    mean_forecast: a.n ? a.sumP / a.n : null,
+    observed_frequency: a.n ? a.sumO / a.n : null,
+  }));
+}
+
+/** A model is on the frontier when no other model is at least as good on both axes and better on one. */
+export function markPareto<T extends { mean_brier: number; mean_credits_per_run: number }>(rows: T[]): (T & { pareto: boolean })[] {
+  return rows.map((a) => ({
+    ...a,
+    pareto: !rows.some(
+      (b) =>
+        b !== a &&
+        b.mean_brier <= a.mean_brier &&
+        b.mean_credits_per_run <= a.mean_credits_per_run &&
+        (b.mean_brier < a.mean_brier || b.mean_credits_per_run < a.mean_credits_per_run),
+    ),
+  }));
+}
+
+/** Inputs are done runs. This filters again: frozen, allowed model, not contaminated, not stub. Output has no run id. */
+export function buildAnalytics(
+  setId: string, questions: Question[], runs: DoneRun[], forecasts: Forecast[], credits: Map<string, number>,
+) {
+  const real = runs.filter(
+    (r) => r.set_id === setId && r.status !== "error" && r.mode === "frozen" && r.model !== STUB_MODEL_ID && isAllowedModel(r.model) && !r.contaminated,
+  );
+  const qById = new Map(questions.map((q) => [q.id, q]));
+  const pairsByModel = new Map<string, { p: number; outcome: 0 | 1 }[]>();
+  const statsByModel = new Map<string, { runs: number; questions: number; brierSum: number; credits: number }>();
+  const marketSeen = new Map<string, { p: number; outcome: 0 | 1 }>();
+  for (const r of real) {
+    const pairs: { p: number; outcome: 0 | 1 }[] = [];
+    for (const f of forecasts) {
+      if (f.run_id !== r.id) continue;
+      const q = qById.get(f.question_id);
+      if (!q) continue;
+      pairs.push({ p: f.probability, outcome: q.outcome });
+      if (q.market_prob_at_as_of !== null) marketSeen.set(q.id, { p: q.market_prob_at_as_of, outcome: q.outcome });
+    }
+    if (pairs.length === 0) continue;
+    pairsByModel.set(r.model, [...(pairsByModel.get(r.model) ?? []), ...pairs]);
+    const st = statsByModel.get(r.model) ?? { runs: 0, questions: 0, brierSum: 0, credits: 0 };
+    st.runs++;
+    st.questions += pairs.length;
+    st.brierSum += brier(pairs);
+    st.credits += credits.get(r.id) ?? 0;
+    statsByModel.set(r.model, st);
+  }
+  const models = [...pairsByModel.keys()].sort();
+  const calibration = {
+    models: models.map((model) => ({ model, bins: calibrationBins(pairsByModel.get(model)!) })),
+    market: marketSeen.size ? calibrationBins([...marketSeen.values()]) : [],
+  };
+  const frontier = markPareto(
+    models.map((model) => {
+      const st = statsByModel.get(model)!;
+      return {
+        model,
+        runs: st.runs,
+        questions: st.questions,
+        mean_brier: st.brierSum / st.runs,
+        mean_credits_per_run: st.credits / st.runs,
+        mean_credits_per_question: st.questions ? st.credits / st.questions : 0,
+      };
+    }),
+  ).sort((a, b) => a.mean_credits_per_run - b.mean_credits_per_run || a.mean_brier - b.mean_brier || a.model.localeCompare(b.model));
+  return { set_id: setId, calibration, frontier };
+}
+
+/** GET /v1/analytics?set=<id>. Public read, no key. */
+export async function getAnalytics(req: Request, deps: FeatureDeps): Promise<Response> {
+  const setId = new URL(req.url).searchParams.get("set");
+  const qs = await loadSet(deps, setId);
+  if (qs instanceof Response) return qs;
+  const runs = await deps.doneRuns(setId!);
+  const ids = runs.filter((r) => r.mode === "frozen" && isAllowedModel(r.model) && !r.contaminated).map((r) => r.id);
+  const [fs, credits] = ids.length ? await Promise.all([deps.forecasts(ids), deps.creditsByRun(ids)]) : [[], new Map<string, number>()];
+  return Response.json(buildAnalytics(setId!, qs, runs, fs, credits));
 }
 
 /* ---------- B. Sources and leaks ---------- */

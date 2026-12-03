@@ -44,6 +44,13 @@ export const pgFeatureDeps: FeatureDeps = {
     );
     return r.rows;
   },
+  async creditsByRun(runIds) {
+    const r = await query<{ run_id: string; credits: string }>(
+      "SELECT run_id, COALESCE(SUM(credits), 0)::text AS credits FROM tool_calls WHERE run_id = ANY($1::text[]) AND state = 'settled' GROUP BY run_id",
+      [runIds],
+    );
+    return new Map(r.rows.map((x) => [x.run_id, Number.parseInt(x.credits, 10)]));
+  },
   async sourceRows(runId) {
     const r = await query<SourceRow>(
       `SELECT s.question_id, s.tool_call_id, t.kind, s.url, ${UTC("s.acquired_at")} AS acquired_at,

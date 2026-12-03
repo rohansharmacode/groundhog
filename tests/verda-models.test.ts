@@ -42,6 +42,16 @@ describe("verda models", () => {
     expect(() => verdaModel("")).toThrow(/VERDA_API_KEY/);
   });
 
+  it("verdaModel streams and returns the final message", async () => {
+    const msg = { id: "m1", content: [] };
+    const finalMessage = vi.fn(async () => msg);
+    const stream = vi.fn(() => ({ finalMessage }));
+    const port = verdaModel("k", { messages: { stream } } as never);
+    const out = await port.createMessage({ model: "glm-5-4", max_tokens: 1, messages: [], stream: false } as never);
+    expect(out).toBe(msg);
+    expect(stream).toHaveBeenCalledWith({ model: "glm-5-4", max_tokens: 1, messages: [] });
+  });
+
   it("modelOptions", () => {
     expect(modelOptions("glm-5-4")).toEqual({ forcedToolChoice: false, maxTokens: 8192 });
     expect(modelOptions("kimi-k3-1-pro")).toEqual({ forcedToolChoice: false, thinking: { type: "enabled", budget_tokens: 2048 }, maxTokens: 8192 });

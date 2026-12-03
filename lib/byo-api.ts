@@ -5,7 +5,7 @@
  */
 import { createHash } from "node:crypto";
 import { rejectCallerAsOf, capRationale } from "./frozen-input";
-import { isBlockedUrl } from "./guard";
+import { ID_RE, isBlockedUrl, unsafeFetchUrl } from "./guard";
 import { BYO_QUESTION_ID } from "./db";
 import { creditsFor } from "./meter";
 import {
@@ -30,7 +30,8 @@ export interface ByoDeps {
 /** question_id used for tool calls that name no question. No question row has it, so a 402 pauses nothing. */
 export { BYO_QUESTION_ID };
 
-const ID_RE = /^[A-Za-z0-9_.-]{1,128}$/;
+/** Longest search query. A longer one gets 400 before the meter, so nothing is billed. */
+export const MAX_QUERY_CHARS = 500;
 const KEY_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 function bad(code: string, message?: string): Response {
@@ -111,7 +112,7 @@ async function metered<T extends object>(
   p: Prepared,
   kind: ToolCallKind,
   credits: number,
-  call: () => Promise<{ result: T; costUsd: string | null; served?: ServedRow[] }>,
+  call: () => Promise<{ result: T; costUsd: string | null; served?: ServedRow[]; creditsUsed?: number }>,
 ): Promise<Response> {
   let served: ServedRow[] | undefined;
   const out = await deps.runner.meter.call<T & { request_hash?: string }>(
@@ -119,7 +120,7 @@ async function metered<T extends object>(
     async () => {
       const r = await call();
       served = r.served;
-      return { result: { ...r.result, request_hash: p.requestHash }, cost_usd: r.costUsd };
+      return { result: { ...r.result, request_hash: p.requestHash }, cost_usd: r.costUsd, credits_used: r.creditsUsed };
     },
   );
   if (out.ok) {
@@ -153,6 +154,7 @@ export async function frozenSearch(req: Request, deps: ByoDeps): Promise<Respons
   const { body } = r;
   const query = typeof body.query === "string" ? body.query.trim() : "";
   if (!query) return bad("invalid_query", "query is required.");
+  if (query.length > MAX_QUERY_CHARS) return bad("query_too_long", `query has at most ${MAX_QUERY_CHARS} characters.`);
   if (looksLikeUrl(query)) return bad("query_is_url", "A URL is not a search query. Use /v1/frozen/fetch.");
   let maxResults = DEFAULT_MAX_RESULTS;
   if (body.max_results !== undefined) {
@@ -183,6 +185,9 @@ export async function frozenFetch(req: Request, deps: ByoDeps): Promise<Response
   if (!Array.isArray(urls) || urls.length < 1 || urls.length > 3 || !urls.every(isHttpUrl)) {
     return bad("invalid_urls", "urls holds 1 to 3 http or https URLs.");
   }
+  if (urls.some((u) => unsafeFetchUrl(u) === "private_address")) {
+    return bad("private_address", "A private, loopback, link-local or metadata address is blocked.");
+  }
   if (urls.some((u) => isBlockedUrl(u))) return bad("blocked_host", "A prediction market host is blocked.");
   const p = await prepare(req, deps, account.id, body, "fetch", { urls });
   if (p instanceof Response) return p;
@@ -192,7 +197,8 @@ export async function frozenFetch(req: Request, deps: ByoDeps): Promise<Response
       urls, maxChars: FETCH_MAX_CHARS, maxAgeHours: CONTROL_FETCH_MAX_AGE_HOURS,
     });
     const pages: FetchedPage[] = out.pages;
-    return { result: { pages }, costUsd: out.costUsd, served: out.served };
+    // A page we could not serve costs nothing: bill only the pages with content.
+    return { result: { pages }, costUsd: out.costUsd, served: out.served, creditsUsed: servedPageCount(pages, urls.length) };
   });
 }
 
@@ -241,11 +247,10 @@ function keyOf(p: Prepared): string {
 }
 
 function isHttpUrl(u: unknown): u is string {
-  if (typeof u !== "string" || u.length > 2048) return false;
-  try {
-    const x = new URL(u);
-    return x.protocol === "http:" || x.protocol === "https:";
-  } catch {
-    return false;
-  }
+  return typeof u === "string" && unsafeFetchUrl(u) !== "invalid_url";
+}
+
+/** Pages with content, at most the billed count. Section 9: 1 credit per page that we serve. */
+export function servedPageCount(pages: FetchedPage[], billed: number): number {
+  return Math.min(billed, pages.filter((p) => !p.not_captured).length);
 }

@@ -1,6 +1,6 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { capRationale } from "./frozen-input";
-import { isBlockedUrl } from "./guard";
+import { isBlockedUrl, unsafeFetchUrl } from "./guard";
 import type { BillableCall, MeterOutcome, MeterRequest } from "./meter";
 import type {
   Decimal,
@@ -341,7 +341,7 @@ async function runTool(
   const input = (tu.input ?? {}) as Record<string, unknown>;
   let kind: ToolCallKind;
   let credits: number;
-  let call: () => Promise<{ raw: unknown; costUsd: Decimal | null; served?: ServedRow[] }>;
+  let call: () => Promise<{ raw: unknown; costUsd: Decimal | null; served?: ServedRow[]; creditsUsed?: number }>;
   let served: ServedRow[] | undefined;
   const key = idempotencyKey(run.id, questionId, tu.id);
 
@@ -364,6 +364,10 @@ async function runTool(
   } else if (tu.name === "read_pages") {
     const asked = urlsOf(input);
     if (asked.length < 1 || asked.length > 3) return { kind: "result", block: rejected(tu.id, "urls must hold 1 to 3 URLs.") };
+    // Before the meter: a private, loopback, link-local or metadata address, or a non-http(s) URL, rejects the call.
+    if (asked.some((u) => unsafeFetchUrl(u) !== null)) {
+      return { kind: "result", block: rejected(tu.id, "Use public http or https URLs. Private and local addresses are blocked.") };
+    }
     // Section 6: drop blocked hosts before the meter. Bill only the allowed URLs.
     const urls = asked.filter((u) => !isBlockedUrl(u));
     if (urls.length === 0) return { kind: "result", block: rejected(tu.id, "A prediction market host is blocked.") };
@@ -377,7 +381,9 @@ async function runTool(
         runId: run.id, questionId, toolCallId: key, mode: run.mode, asOf: run.as_of,
         urls, maxChars: FETCH_MAX_CHARS, maxAgeHours: CONTROL_FETCH_MAX_AGE_HOURS,
       });
-      return { raw: { pages: r.pages }, costUsd: r.costUsd, served: r.served };
+      // A page we could not serve costs nothing.
+      const creditsUsed = Math.min(urls.length, r.pages.filter((p) => !p.not_captured).length);
+      return { raw: { pages: r.pages }, costUsd: r.costUsd, served: r.served, creditsUsed };
     };
   } else {
     return { kind: "result", block: rejected(tu.id, `Unknown tool ${tu.name}.`) };
@@ -388,7 +394,7 @@ async function runTool(
     async () => {
       const r = await call();
       served = r.served;
-      return { result: r.raw, cost_usd: r.costUsd };
+      return { result: r.raw, cost_usd: r.costUsd, credits_used: r.creditsUsed };
     },
   );
   if (out.ok) {

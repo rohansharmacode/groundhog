@@ -8,7 +8,7 @@
 import { randomBytes } from "node:crypto";
 import { appUrl as appUrlOf } from "./app-url";
 import { hashApiKey } from "./auth";
-import { CreemClient, PACKS, createSandbox, parseCredits } from "./creem";
+import { CreemClient, CreemError, PACKS, createSandbox, parseCredits } from "./creem";
 import { getPool } from "./db";
 import { getSetting, setSetting } from "./settings";
 
@@ -45,6 +45,51 @@ export async function ensureWebhook(
     if (secret) await kv.set("CREEM_WEBHOOK_SECRET", secret);
   }
   return { id, url, created };
+}
+
+/** Name of the demo credit account. On 409 (a reused sandbox has it), a unique name is used. */
+export const CREDIT_ACCOUNT_NAME = "groundhog credits";
+
+/**
+ * Credit account of the demo customer, id kept in settings. On a fresh DB with a reused CREEM sandbox, the name
+ * can already be taken (409 account_name_conflict). No list endpoint is in our docs, so make the account with a
+ * unique name. Other errors stop setup.
+ */
+export async function ensureCreditAccount(
+  creem: Pick<CreemClient, "createCreditAccount">,
+  kv: SettingsKv,
+  customer: string,
+  log: (line: string) => void = (l) => console.log(l),
+): Promise<string> {
+  const stored = await kv.get("creem_credit_account_id");
+  if (stored) return stored;
+  let id: string;
+  try {
+    id = (await creem.createCreditAccount(customer, CREDIT_ACCOUNT_NAME)).id;
+  } catch (e) {
+    if (!(e instanceof CreemError && e.status === 409)) throw e;
+    const name = `${CREDIT_ACCOUNT_NAME} ${randomBytes(4).toString("hex")}`;
+    log(`setup: credit account name in use (${e.code ?? "409"}), using "${name}"`);
+    id = (await creem.createCreditAccount(customer, name)).id;
+  }
+  await kv.set("creem_credit_account_id", id);
+  return id;
+}
+
+/** ensureWebhook that never stops setup. A failure logs a warning (no secret) and returns null. */
+export async function tryEnsureWebhook(
+  creem: Pick<CreemClient, "createWebhook" | "webhookSecret">,
+  kv: SettingsKv,
+  url: string,
+  warn: (line: string) => void = (l) => console.warn(l),
+): Promise<{ id: string; url: string; created: boolean } | null> {
+  try {
+    return await ensureWebhook(creem, kv, url);
+  } catch (e) {
+    const why = e instanceof CreemError ? `${e.status} ${e.code ?? ""}`.trim() : "error";
+    warn(`setup: warning: CREEM webhook for ${url} failed (${why}). The demo account is still written. Run setup again later.`);
+    return null;
+  }
 }
 
 export async function runSetup(): Promise<Record<string, unknown>> {
@@ -84,16 +129,14 @@ export async function runSetup(): Promise<Record<string, unknown>> {
     customer = (await creem.createCustomer(process.env.DEMO_EMAIL ?? "demo@groundhog.invalid", `groundhog-${demoId}`)).id;
     await setSetting("creem_customer_id", customer);
   }
-  let credit = await getSetting("creem_credit_account_id");
-  if (!credit) {
-    credit = (await creem.createCreditAccount(customer, "groundhog credits")).id;
-    await setSetting("creem_credit_account_id", credit);
-  }
+  const kv: SettingsKv = { get: getSetting, set: setSetting };
+  const credit = await ensureCreditAccount(creem, kv, customer);
   out.creem_credit_account_id = credit;
 
-  const hook = await ensureWebhook(creem, { get: getSetting, set: setSetting }, `${appUrl}/api/webhooks/creem`);
-  out.webhook_id = hook.id;
-  out.webhook_url = hook.url;
+  const hook = await tryEnsureWebhook(creem, kv, `${appUrl}/api/webhooks/creem`);
+  out.webhook_id = hook?.id ?? null;
+  out.webhook_url = hook?.url ?? null;
+  if (!hook) out.webhook_error = "create_failed";
   out.webhook_secret_stored = Boolean((await getSetting("CREEM_WEBHOOK_SECRET")) || process.env.CREEM_WEBHOOK_SECRET);
   if (!out.webhook_secret_stored) out.note = "set CREEM_WEBHOOK_SECRET from the CREEM dashboard";
 

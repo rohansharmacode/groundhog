@@ -97,6 +97,20 @@ export class FakeStore implements MoneyStore {
     this.accounts.get(accountId)!.balance_cached += t.credits;
     return true;
   }
+  /** One transaction in SQL: settle with fewer credits and add the difference back, with no await between. */
+  async settleToolCall(
+    id: string,
+    accountId: string,
+    p: { result: unknown; keenable_cost_usd: string | null; credits: number },
+    token?: string | null,
+  ) {
+    await tick();
+    const t = this.owns(id, "debited", token);
+    if (!t || p.credits > t.credits) return false;
+    this.accounts.get(accountId)!.balance_cached += t.credits - p.credits;
+    Object.assign(t, { state: "settled", result: p.result, keenable_cost_usd: p.keenable_cost_usd, credits: p.credits });
+    return true;
+  }
   /** Questions in flight (running with a live lease). Their rows are skipped. */
   inFlight = new Set<string>();
   private withToken(t: ToolCall) {

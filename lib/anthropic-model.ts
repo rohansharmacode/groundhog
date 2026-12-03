@@ -12,10 +12,24 @@ export function anthropicModel(client: Anthropic = new Anthropic({ timeout: 60_0
   };
 }
 
-/** Verda Inference API speaks the Anthropic Messages API. Base URL has no /v1: the SDK adds /v1/messages. */
-export function verdaModel(apiKey: string | undefined = process.env.VERDA_API_KEY): RunnerModel {
+/**
+ * Verda Inference API speaks the Anthropic Messages API. Base URL has no /v1: the SDK adds /v1/messages.
+ * Verda cuts non-streamed requests at 60 s, and GLM always reasons, so it is slow. Verda allows streamed
+ * responses up to 20 minutes. So we stream and wait for the final Message. Client timeout is 150 s, which
+ * fits the execute route (maxDuration 300 s) with no retry. The result has the same shape as messages.create.
+ */
+export function verdaModel(
+  apiKey: string | undefined = process.env.VERDA_API_KEY,
+  client?: Pick<Anthropic, "messages">,
+): RunnerModel {
   if (!apiKey) throw new Error("VERDA_API_KEY is not set");
-  return anthropicModel(new Anthropic({ baseURL: "https://inference.verda.com", apiKey, timeout: 60_000, maxRetries: 1 }));
+  const c = client ?? new Anthropic({ baseURL: "https://inference.verda.com", apiKey, timeout: 150_000, maxRetries: 0 });
+  return {
+    createMessage: (params) => {
+      const { stream: _stream, ...rest } = params as typeof params & { stream?: unknown };
+      return c.messages.stream(rest).finalMessage();
+    },
+  };
 }
 
 /** Model id stored on runs made with the stub. Never shown as a real model. */

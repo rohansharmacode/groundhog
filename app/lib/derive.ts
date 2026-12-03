@@ -43,12 +43,14 @@ export interface HistoryEntry {
   id: string; mode: "frozen" | "live"; model: string; t: number; status: string;
   n: number; done: number; brier: number | null; market: number | null; leaked: number; served: number; credits: number | null;
   replay: boolean; contaminated: boolean;
+  /** Absent on entries saved before this field existed. */
+  set_id?: string;
 }
 
 export function historyEntry(v: RunView, t: number): HistoryEntry {
   const done = v.questions.filter((q) => q.status === "done").length;
   return {
-    id: v.run.id, mode: v.run.mode, model: v.run.model, t, status: v.run.status,
+    id: v.run.id, set_id: v.run.set_id, mode: v.run.mode, model: v.run.model, t, status: v.run.status,
     n: v.questions.length, done,
     brier: v.score?.brier_agent_all ?? null, market: v.score?.brier_market ?? null,
     leaked: v.questions.reduce((s, q) => s + q.docs_leaked, 0),

@@ -24,9 +24,9 @@ export default function ReportPage({ params }: { params: Promise<{ share_id: str
   const stub = r?.run.model === STUB_MODEL_ID;
   const leaked = s?.docs_leaked ?? qs.reduce((a, q) => a + q.docs_leaked, 0);
   const served = s?.docs_served ?? qs.reduce((a, q) => a + q.docs_served, 0);
-  const flags: [string, "bad" | "warn"][] = [];
+  const flags: [string, "bad" | "warn", string?][] = [];
   if (stub) flags.push(["Stub model, not a real result", "bad"]);
-  if (r?.run.contaminated) flags.push(["Contaminated: the model may have seen the answers", "bad"]);
+  if (r?.run.contaminated) flags.push(["Contaminated: the model may have seen the answers", "bad", "Model trained after this cutoff: it may already know the answers."]);
   if (leaked > 0) flags.push([`Read ${leaked} pages from after the cutoff`, "bad"]);
   if (r && !finished) flags.push([`Not finished: ${done} of ${qs.length} questions. Scores show when every question is done.`, "warn"]);
   if (r?.degraded) flags.push(["Degraded: date filter only", "warn"]);
@@ -54,11 +54,11 @@ export default function ReportPage({ params }: { params: Promise<{ share_id: str
                 <div><dt>Status</dt><dd>{finished ? "Finished" : "In progress"}</dd></div>
               </dl>
             </header>
-            {flags.length > 0 && <div className="flags">{flags.map(([t, k]) => <span key={t} className={`tag ${k}`}>{t}</span>)}</div>}
+            {flags.length > 0 && <div className="flags">{flags.map(([t, k, tip]) => <span key={t} className={`tag ${k}`} title={tip}>{t}</span>)}</div>}
             <section className="card run-card">
               <div className="metrics">
                 <div className={`metric ${trusted ? "good" : s ? "bad" : ""}`}><div className="m-k">Brier, all questions</div><div className="m-v num">{f3(s?.brier_agent_all)}</div><div className="m-s">{s ? (trusted ? "Lower is better. 0.250 is always 50%." : "Not trusted. See the flags above.") : "Shows when every question is done."}</div></div>
-                <div className="metric"><div className="m-k">Agent on market questions</div><div className="m-v num">{f3(s?.brier_agent_market_subset)}</div><div className="m-s">{s ? `${s.n_market} questions with a market price` : "–"}</div></div>
+                <div className="metric"><div className="m-k" title="Agent Brier score on only the questions that have a market price">Agent, priced only</div><div className="m-v num">{f3(s?.brier_agent_market_subset)}</div><div className="m-s">{s ? `${s.n_market} questions with a market price` : "–"}</div></div>
                 <div className="metric"><div className="m-k">Market</div><div className="m-v num">{f3(s?.brier_market)}</div><div className="m-s">{s ? `Agent closer on ${s.beat_market_count} of ${s.n_market}` : "–"}</div></div>
                 <div className={`metric ${leaked ? "bad" : ""}`}><div className="m-k">Pages after the cutoff</div><div className="m-v num">{leaked}<span className="dim">/{served}</span></div><div className="m-s">{leaked ? "These pages could show the answer." : "None."}</div></div>
               </div>

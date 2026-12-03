@@ -1269,3 +1269,10 @@ button.lkq-r:not(:disabled):hover { background: var(--panel-2); }
   .wall.live .after i { background: #ff6f5e; }
   .wall.frozen .after i { outline-color: #ff6f5e; }
 }
+
+@media (max-width: 800px) { .rep-cols { grid-template-columns: minmax(0, 1fr); } .rep-cols > .card + .card { border-left: 0; border-top: 1px solid var(--line); } }
+
+/* Phone: question text wraps to two lines in tables instead of one clipped line */
+@media (max-width: 500px) {
+  .tbl .qtext { max-width: none; width: auto; min-width: 150px; white-space: normal; overflow: visible; text-overflow: clip; }
+}

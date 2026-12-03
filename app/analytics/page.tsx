@@ -97,7 +97,7 @@ function Frontier({ rows, focus, setFocus }: { rows: FrontierRow[]; focus: strin
         {ticksX.map((t) => <g key={`x${t}`}><line x1={fx(t)} x2={fx(t)} y1={P.t} y2={H - P.b} className="grid" /><text x={fx(t)} y={H - P.b + 16} className="ax" textAnchor="middle">{Math.round(t)}</text></g>)}
         {ticksY.map((t) => <g key={`y${t}`}><line x1={P.l} x2={W - P.r} y1={fy(t)} y2={fy(t)} className="grid" /><text x={P.l - 8} y={fy(t) + 3} className="ax" textAnchor="end">{t.toFixed(3)}</text></g>)}
         <text x={(P.l + W - P.r) / 2} y={H - 4} className="ax lbl" textAnchor="middle">CREDITS PER RUN</text>
-        <text x={12} y={(P.t + H - P.b) / 2} className="ax lbl" textAnchor="middle" transform={`rotate(-90 12 ${(P.t + H - P.b) / 2})`}>BRIER, LOWER IS BETTER</text>
+        <text x={12} y={(P.t + H - P.b) / 2} className="ax lbl" textAnchor="middle" transform={`rotate(-90 12 ${(P.t + H - P.b) / 2})`}>BRIER SCORE</text>
         <text x={P.l + 8} y={P.t + 14} className="ax">↖ cheaper and more accurate</text>
         {pareto.length > 1 && <path d={step} fill="none" stroke="var(--line-2)" strokeWidth={1} strokeDasharray="4 3" />}
         {rows.map((r) => {

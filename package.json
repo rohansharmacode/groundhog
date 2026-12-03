@@ -7,18 +7,21 @@
     "build": "next build",
     "start": "next start",
     "test": "vitest run --passWithNoTests",
-    "creem:bootstrap": "node scripts/not-built.mjs creem:bootstrap",
+    "creem:bootstrap": "tsx scripts/creem-bootstrap.ts",
     "questions:import": "tsx scripts/questions-import.ts",
-    "demo:preflight": "node scripts/not-built.mjs demo:preflight"
+    "demo:preflight": "node scripts/not-built.mjs demo:preflight",
+    "db:migrate": "tsx scripts/migrate.ts"
   },
   "dependencies": {
     "next": "^15.1.0",
+    "pg": "^8.23.1",
     "qrcode.react": "^4.2.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "tsx": "^4.23.15",

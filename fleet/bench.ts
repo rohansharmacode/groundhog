@@ -90,16 +90,28 @@ let snapshotName: string | null = null;
 let ownSnapshot = false;
 let flags: Flags;
 
-async function deleteSandbox(id: string): Promise<void> {
+/** Delete calls in flight, by sandbox id. Cleanup waits for them. */
+const deleting = new Map<string, Promise<void>>();
+
+/** Delete one sandbox. deleted_ms is set only after boat accepts the delete. */
+function deleteSandbox(id: string): Promise<void> {
   const l = lives.get(id);
-  if (!l || l.deleted_ms !== null) return;
-  l.deleted_ms = Date.now();
-  try {
-    await client.delete(id);
-  } catch (e) {
-    l.deleted_ms = null;
-    log(`delete ${id} failed: ${e instanceof Error ? e.message : e}`);
-  }
+  if (!l || l.deleted_ms !== null) return Promise.resolve();
+  const running = deleting.get(id);
+  if (running) return running;
+  const asked = Date.now();
+  const p = (async () => {
+    try {
+      await client.delete(id);
+      l.deleted_ms = asked;
+    } catch (e) {
+      log(`delete ${id} failed: ${e instanceof Error ? e.message : e}`);
+    } finally {
+      deleting.delete(id);
+    }
+  })();
+  deleting.set(id, p);
+  return p;
 }
 
 let cleaning: Promise<void> | null = null;
@@ -112,9 +124,14 @@ function cleanup(): Promise<void> {
   stopping = true;
   cleaning ??= (async () => {
     await Promise.allSettled([...inflight]);
-    const left = [...lives.values()].filter((l) => l.deleted_ms === null).map((l) => l.id);
-    if (left.length) log(`cleanup: delete ${left.length} sandbox(es)`);
-    await Promise.all(left.map(deleteSandbox));
+    await Promise.allSettled([...deleting.values()]);
+    // Two passes: the second retries any delete that failed in the first.
+    for (let pass = 1; pass <= 2; pass++) {
+      const left = [...lives.values()].filter((l) => l.deleted_ms === null).map((l) => l.id);
+      if (!left.length) break;
+      log(`cleanup pass ${pass}: delete ${left.length} sandbox(es)`);
+      await Promise.all(left.map(deleteSandbox));
+    }
     if (snapshotName && ownSnapshot && !flags.keep) {
       // A save in progress can refuse the delete for a short time: try again.
       for (let i = 1; i <= 5; i++) {
@@ -272,8 +289,9 @@ interface PhaseResult {
 function secretsEnv(): Record<string, string> {
   const env: Record<string, string> = {};
   if (process.env.KEENABLE_API_KEY) env.KEENABLE_API_KEY = process.env.KEENABLE_API_KEY;
-  if (flags.stubModel) env.GROUNDHOG_MODEL_STUB = "1";
-  else if (process.env.ANTHROPIC_API_KEY) env.ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
+  // Always explicit: a stale value on the VM must never switch the model.
+  env.GROUNDHOG_MODEL_STUB = flags.stubModel ? "1" : "0";
+  if (!flags.stubModel && process.env.ANTHROPIC_API_KEY) env.ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
   return env;
 }
 
@@ -287,7 +305,11 @@ async function runSlice(id: string, slice: WorkItem[], concurrency: number): Pro
   });
   const st = await client.waitCommand(id, pid, { pollMs: 1000, timeoutMs: 4 * 3600_000 });
   if (st.exitCode !== 0) throw new Error(`worker exit ${st.exitCode}: ${st.stderr.slice(-400)}`);
-  return JSON.parse(await client.readFile(id, `${REPO_DIR}/fleet/.work/out.json`)) as WorkerOutput;
+  const out = JSON.parse(await client.readFile(id, `${REPO_DIR}/fleet/.work/out.json`)) as WorkerOutput;
+  if (out.stub !== flags.stubModel || out.items.some((i) => i.stub !== flags.stubModel)) {
+    throw new Error(`stub mismatch: bench stub=${flags.stubModel}, worker stub=${out.stub}`);
+  }
+  return out;
 }
 
 async function runPhase(label: string, snapshot: string, slices: WorkItem[][], concurrency: number, stamp: string): Promise<PhaseResult> {
@@ -373,6 +395,23 @@ function ratio(a?: number, b?: number): number | null {
   return a && b ? Math.round((a / b) * 100) / 100 : null;
 }
 
+/** A phase is comparable only with zero item errors and zero failed sandboxes: fast failures must not look fast. */
+function clean(p?: PhaseResult): boolean {
+  return !!p && p.errors === 0 && p.failed_sandboxes.length === 0;
+}
+
+/** Speedup of `to` over `from`, or null when either phase is missing or not clean. */
+function speedup(from: PhaseResult | undefined, to: PhaseResult | undefined, field: "end_to_end_s" | "workload_s"): number | null {
+  if (!clean(from) || !clean(to)) return null;
+  return ratio(from![field], to![field]);
+}
+
+function cell(from: PhaseResult | undefined, to: PhaseResult): string {
+  if (!from) return "-";
+  if (!clean(from) || !clean(to)) return "not comparable";
+  return String(speedup(from, to, "end_to_end_s") ?? "-");
+}
+
 function markdown(res: Record<string, unknown>, phases: PhaseResult[], prep: PrepareResult | null): string {
   const stub = flags.stubModel;
   const a = phases.find((p) => p.label === "baseline-a");
@@ -387,16 +426,23 @@ function markdown(res: Record<string, unknown>, phases: PhaseResult[], prep: Pre
     L.push(`Prepare (once, not in the phase times): ${prep.total_s} s total. Sandbox ready ${prep.sandbox_ready_s} s, upload ${prep.upload_s} s (${(prep.archive_bytes / 1e6).toFixed(2)} MB), pnpm install ${prep.install_s} s, saved snapshot ${prep.snapshot_s} s.`);
     L.push("");
   }
-  L.push("| Setup | VMs | Conc./VM | Items | Errors | All ready s | Item span s | Workload s | End-to-end s | Speedup vs A | Speedup vs B | VM-seconds | VM cost USD | Model cost USD | Keenable USD |");
-  L.push("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+  L.push("| Setup | VMs | Conc./VM | Items | Errors | Failed VMs | All ready s | Item span s | Workload s | End-to-end s | Speedup vs A | Speedup vs B | VM-seconds | VM cost USD | Model cost USD | Keenable USD |");
+  L.push("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
   for (const p of phases) {
     L.push(
-      `| ${p.label}${stub ? " (stub)" : ""} | ${p.sandboxes} | ${p.concurrency} | ${p.items} | ${p.errors} | ${p.all_ready_s} | ${p.item_span_s} | ${p.workload_s} | ${p.end_to_end_s} | ${ratio(a?.end_to_end_s, p.end_to_end_s) ?? "-"} | ${ratio(b?.end_to_end_s, p.end_to_end_s) ?? "-"} | ${p.vm_seconds} | ${p.vm_cost_usd.toFixed(4)} | ${p.model_cost_usd} | ${p.keenable_cost_usd} |`,
+      `| ${p.label}${stub ? " (stub)" : ""} | ${p.sandboxes} | ${p.concurrency} | ${p.items} | ${p.errors} | ${p.failed_sandboxes.length} | ${p.all_ready_s} | ${p.item_span_s} | ${p.workload_s} | ${p.end_to_end_s} | ${cell(a, p)} | ${cell(b, p)} | ${p.vm_seconds} | ${p.vm_cost_usd.toFixed(4)} | ${p.model_cost_usd} | ${p.keenable_cost_usd} |`,
     );
   }
   L.push("");
   L.push("End-to-end includes the sandbox starts from the saved snapshot. Workload is first dispatch to last result (slice upload, tsx start, polling, result read). Item span is first question start to last question end on the worker clocks. Speedups use end-to-end. VM cost is VM-seconds at the list price; plan-included hours can make the bill lower.");
   L.push("");
+  const dirty = phases.filter((p) => !clean(p));
+  if (dirty.length) {
+    L.push(
+      `**Speedups not comparable:** ${dirty.map((p) => `${p.label} has ${p.errors} errors and ${p.failed_sandboxes.length} failed VMs`).join("; ")}. A speedup is shown only when every compared phase has 0 errors and 0 failed VMs.`,
+    );
+    L.push("");
+  }
   for (const p of phases) {
     L.push(`Start latency ${p.label}: min ${p.start_latency_s.min} s, median ${p.start_latency_s.median} s, max ${p.start_latency_s.max} s.`);
   }
@@ -476,7 +522,14 @@ async function main() {
     await cleanup();
     // Check that nothing of this run is left on boat.
     try {
-      const left = (await client.listSandboxes(`groundhog-fleet-${stamp}`)).filter((s) => !["deleted", "deleting"].includes(s.state));
+      const gone = (s: Sandbox) => ["deleted", "deleting"].includes(s.state);
+      let left = (await client.listSandboxes(`groundhog-fleet-${stamp}`)).filter((s) => !gone(s));
+      // A create whose answer was lost is not in lives. Delete every leftover with this run's prefix.
+      if (left.length) {
+        log(`cleanup: ${left.length} leftover sandbox(es) with prefix groundhog-fleet-${stamp}, deleting`);
+        await Promise.allSettled(left.map((s) => client.delete(s.id)));
+        left = (await client.listSandboxes(`groundhog-fleet-${stamp}`)).filter((s) => !gone(s));
+      }
       const snaps = (await client.listSnapshots()).filter((s) => s.name === snapshotName);
       res.cleanup = {
         sandboxes_created: lives.size,
@@ -493,10 +546,13 @@ async function main() {
   const b = phases.find((p) => p.label === "baseline-b");
   const f = phases.find((p) => p.label === "fleet");
   res.speedup = {
-    fleet_vs_a_end_to_end: ratio(a?.end_to_end_s, f?.end_to_end_s),
-    fleet_vs_b_end_to_end: ratio(b?.end_to_end_s, f?.end_to_end_s),
-    fleet_vs_a_workload: ratio(a?.workload_s, f?.workload_s),
-    fleet_vs_b_workload: ratio(b?.workload_s, f?.workload_s),
+    fleet_vs_a_end_to_end: speedup(a, f, "end_to_end_s"),
+    fleet_vs_b_end_to_end: speedup(b, f, "end_to_end_s"),
+    fleet_vs_a_workload: speedup(a, f, "workload_s"),
+    fleet_vs_b_workload: speedup(b, f, "workload_s"),
+    note: [a, b, f].some((p) => p && !clean(p))
+      ? `not comparable: ${[a, b, f].filter((p): p is PhaseResult => !!p && !clean(p)).map((p) => `${p.label} ${p.errors} errors, ${p.failed_sandboxes.length} failed VMs`).join("; ")}`
+      : null,
   };
   res.phases = phases;
   res.boat_http_calls = client.calls;

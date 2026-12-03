@@ -133,4 +133,26 @@ describe("fleet worker", () => {
     expect(out[0].error).toBeNull();
     expect(out[2].error).toBe("question not found");
   });
+
+  it("reports model cost from tokens for a failed item too", async () => {
+    const keenable: RunnerKeenable = {
+      search: async () => ({ results: [], costUsd: "0.004000", served: [] }),
+      fetch: async () => ({ pages: [], costUsd: null, served: [] }),
+    };
+    let n = 0;
+    // Never submits: the runner stops at the turn budget with an error.
+    const model: RunnerModel = {
+      async createMessage() {
+        return { id: "m", type: "message", role: "assistant", model: "claude-haiku-5-5", stop_reason: "tool_use", stop_sequence: null,
+          content: [{ type: "tool_use", id: `tu_${n++}`, name: "web_search", input: { query: `q${n}` } }],
+          usage: { input_tokens: 1000, output_tokens: 100 } } as unknown as Anthropic.Message;
+      },
+    };
+    const w = workerDeps({ stub: false, keenable, model });
+    const [r] = await runItems([{ set_id: "s1", question_id: "q1", model: "claude-haiku-5-5" }], new Map([["s1/q1", Q("q1", 1)]]), 1, w, false);
+    expect(r.probability).toBeNull();
+    expect(r.error).toMatch(/turn budget/);
+    expect(r.input_tokens).toBeGreaterThan(0);
+    expect(r.model_cost_usd).not.toBe("0.000000");
+  });
 });

@@ -14,13 +14,22 @@ import { anthropicModel, stubModel } from "../lib/anthropic-model";
 import { BLOCKED_HOSTS } from "../lib/guard";
 import { keenableFromEnv, type Keenable } from "../lib/keenable";
 import { loadQuestionSet } from "../lib/questions";
-import { executeQuestion, type RunnerDeps, type RunnerModel } from "../lib/runner";
+import Anthropic from "@anthropic-ai/sdk";
+import { executeQuestion, modelCostUsd, type RunnerDeps, type RunnerModel } from "../lib/runner";
 import { keenableAdapter } from "../lib/runner-deps";
 import type { Question, Run } from "../lib/types";
 import { MemoryRunnerDb, PassThroughMeter } from "./memory-db";
 import { buildWorkload, DEFAULT_MODELS, DEFAULT_SETS, pool, sumUsd, type ItemResult, type WorkItem, type WorkerOutput } from "./plan";
 
-const MAX_ATTEMPTS = 3;
+/** Runner attempts per item. A "retry" outcome (for example a model 429) resumes the saved transcript. */
+const MAX_ATTEMPTS = 5;
+/** SDK retries per model call. The Anthropic SDK backs off and honors retry-after on 429 and 529. */
+const MODEL_MAX_RETRIES = 6;
+
+/** Wait before runner attempt n+1: 5 s, 10 s, 20 s, 40 s, capped at 60 s, plus jitter. Spreads a fleet-wide 429 burst. */
+export function retryDelayMs(attempt: number): number {
+  return Math.min(60_000, 5000 * 2 ** (attempt - 1)) + Math.random() * 2000;
+}
 
 function arg(argv: string[], name: string): string | undefined {
   const i = argv.indexOf(`--${name}`);
@@ -44,7 +53,7 @@ export function workerDeps(opts: { stub: boolean; keenable?: RunnerDeps["keenabl
         /* no replay rows in the bench */
       },
     );
-  const model = opts.model ?? (opts.stub ? stubModel() : anthropicModel());
+  const model = opts.model ?? (opts.stub ? stubModel() : anthropicModel(new Anthropic({ timeout: 60_000, maxRetries: MODEL_MAX_RETRIES })));
   const deps: RunnerDeps = { db, meter, keenable, model };
   return { db, meter, deps };
 }
@@ -79,7 +88,6 @@ export async function runItems(
     const id = runId(it);
     let error: string | null = null;
     let probability: number | null = null;
-    let modelCost = "0.000000";
     let attempts = 0;
     for (; attempts < MAX_ATTEMPTS; ) {
       attempts++;
@@ -91,15 +99,16 @@ export async function runItems(
       }
       if (out.kind === "forecast") {
         probability = out.forecast.probability;
-        modelCost = out.forecast.model_cost_usd;
         error = null;
         break;
       }
       error = "message" in out ? `${out.kind}: ${out.message}` : out.kind;
       if (out.kind !== "retry") break;
-      await new Promise((r) => setTimeout(r, 1000 * attempts));
+      if (attempts < MAX_ATTEMPTS) await new Promise((r) => setTimeout(r, retryDelayMs(attempts)));
     }
     const row = await w.db.getRunQuestion(id, it.question_id);
+    const inTok = row?.usage?.input_tokens ?? 0;
+    const outTok = row?.usage?.output_tokens ?? 0;
     const end = Date.now();
     done++;
     log(`[${done}/${items.length}] ${it.set_id} ${it.question_id} ${it.model} ${probability ?? "-"} ${error ?? ""} ${end - start} ms`);
@@ -107,9 +116,10 @@ export async function runItems(
       ...base,
       probability,
       brier: probability !== null ? (probability - q.outcome) ** 2 : null,
-      input_tokens: row?.usage?.input_tokens ?? 0,
-      output_tokens: row?.usage?.output_tokens ?? 0,
-      model_cost_usd: modelCost,
+      input_tokens: inTok,
+      output_tokens: outTok,
+      // From token usage, so a failed item still shows what its model turns cost.
+      model_cost_usd: modelCostUsd(it.model, inTok, outTok),
       keenable_cost_usd: sumUsd(w.meter.costs.get(id) ?? []),
       tool_calls: w.meter.calls.get(id) ?? 0,
       end_ms: end,

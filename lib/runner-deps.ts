@@ -1,4 +1,5 @@
-import { anthropicModel, stubModel } from "./anthropic-model";
+import { anthropicModel, stubModel, verdaModel } from "./anthropic-model";
+import { isVerdaModel } from "./models";
 import { applyAudit, type AuditContext } from "./audit";
 import { BLOCKED_HOSTS } from "./guard";
 import { keenableFromEnv, type Keenable } from "./keenable";
@@ -109,19 +110,10 @@ export function realRunnerDeps(): RunnerDeps {
   };
   const keenable = keenableAdapter(client, (runId, request, response) => writerFor(runId).keenable({ request, response }));
 
-  let m: RunnerModel | null = null;
-  const model: RunnerModel = {
-    createMessage(params) {
-      if (!m) {
-        try {
-          m = process.env.GROUNDHOG_MODEL_STUB === "1" ? stubModel() : anthropicModel();
-        } catch {
-          throw new RunnerNotWiredError("ANTHROPIC_API_KEY");
-        }
-      }
-      return m.createMessage(params);
-    },
-  };
+  const model = routedModel(
+    () => (process.env.GROUNDHOG_MODEL_STUB === "1" ? stubModel() : anthropicModel()),
+    verdaModel,
+  );
 
   return {
     db: pgRunnerDb,
@@ -129,5 +121,33 @@ export function realRunnerDeps(): RunnerDeps {
     keenable,
     model,
     recordModel: (runId, request, response) => writerFor(runId).model(request, response),
+  };
+}
+
+/** Model port that picks a client per call from params.model. Each client is created once, on first use. */
+export function routedModel(makeAnthropic: () => RunnerModel, makeVerda: () => RunnerModel): RunnerModel {
+  let a: RunnerModel | null = null;
+  let v: RunnerModel | null = null;
+  return {
+    createMessage(params) {
+      if (process.env.GROUNDHOG_MODEL_STUB !== "1" && isVerdaModel(params.model)) {
+        if (!v) {
+          try {
+            v = makeVerda();
+          } catch {
+            throw new RunnerNotWiredError("VERDA_API_KEY");
+          }
+        }
+        return v.createMessage(params);
+      }
+      if (!a) {
+        try {
+          a = makeAnthropic();
+        } catch {
+          throw new RunnerNotWiredError("ANTHROPIC_API_KEY");
+        }
+      }
+      return a.createMessage(params);
+    },
   };
 }

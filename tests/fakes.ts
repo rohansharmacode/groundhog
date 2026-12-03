@@ -109,7 +109,8 @@ export class FakeStore implements MoneyStore {
     return [...this.toolCalls.values()].filter((t) => t.run_id === runId && t.question_id === questionId && (t.state === "reserved" || t.state === "debited"));
   }
   async setQuestionStatus(runId: string, qid: string, status: RunQuestionStatus) {
-    if (this.questionStatus.get(`${runId}:${qid}`) === "running") return;
+    const cur = this.questionStatus.get(`${runId}:${qid}`);
+    if (cur === "running" || cur === "done") return;
     this.questionStatus.set(`${runId}:${qid}`, status);
   }
   async isEventProcessed(id: string) {

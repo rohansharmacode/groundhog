@@ -208,7 +208,7 @@ export const pgStore: MoneyStore = {
     return r.rows;
   },
   async setQuestionStatus(runId, qid, status) {
-    await query("UPDATE run_questions SET status = $3 WHERE run_id = $1 AND question_id = $2 AND status <> 'running'", [runId, qid, status]);
+    await query("UPDATE run_questions SET status = $3 WHERE run_id = $1 AND question_id = $2 AND status NOT IN ('running', 'done')", [runId, qid, status]);
   },
   async isEventProcessed(eventId) {
     const r = await query("SELECT 1 FROM webhook_events WHERE event_id = $1 AND processed_at IS NOT NULL", [eventId]);

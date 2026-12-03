@@ -1,5 +1,6 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { capRationale } from "./frozen-input";
+import { isBlockedUrl } from "./guard";
 import type { BillableCall, MeterOutcome, MeterRequest } from "./meter";
 import type {
   Decimal,
@@ -361,8 +362,11 @@ async function runTool(
       return { raw: { results: r.results }, costUsd: r.costUsd, served: r.served };
     };
   } else if (tu.name === "read_pages") {
-    const urls = urlsOf(input);
-    if (urls.length < 1 || urls.length > 3) return { kind: "result", block: rejected(tu.id, "urls must hold 1 to 3 URLs.") };
+    const asked = urlsOf(input);
+    if (asked.length < 1 || asked.length > 3) return { kind: "result", block: rejected(tu.id, "urls must hold 1 to 3 URLs.") };
+    // Section 6: drop blocked hosts before the meter. Bill only the allowed URLs.
+    const urls = asked.filter((u) => !isBlockedUrl(u));
+    if (urls.length === 0) return { kind: "result", block: rejected(tu.id, "A prediction market host is blocked.") };
     if (used.pages + urls.length > BUDGET.pages) {
       return { kind: "result", block: rejected(tu.id, `Page budget left: ${BUDGET.pages - used.pages}.`) };
     }

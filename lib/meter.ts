@@ -234,7 +234,14 @@ async function creemAccountOf(deps: MeterDeps, accountId: string): Promise<strin
 export async function recoverAccount(deps: MeterDeps, accountId: string): Promise<number> {
   const { store, creem } = deps;
   const creemAccount = await creemAccountOf(deps, accountId);
-  for (const row of await store.listOpenToolCalls(accountId)) await recoverRow(deps, accountId, creemAccount, row);
+  // One failed row must not stop recovery of the other rows. The row stays open for the next sweep.
+  for (const row of await store.listOpenToolCalls(accountId)) {
+    try {
+      await recoverRow(deps, accountId, creemAccount, row);
+    } catch (e) {
+      console.error(`recovery failed (${row.id}):`, e instanceof Error ? e.message : "error");
+    }
+  }
   const bal = parseCredits(await creem.balance(creemAccount));
   await store.setBalance(accountId, bal);
   return bal;

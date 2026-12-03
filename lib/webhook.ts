@@ -70,8 +70,9 @@ export async function handleCreemWebhook(deps: WebhookDeps, rawBody: string, sig
       if (!grant.granted_at) {
         await creem.credit(account.creem_credit_account_id, String(credits), `order:${orderId}`, `order:${orderId}`);
         await store.markGranted(orderId);
-        await store.setBalance(accountId, parseCredits(await creem.balance(account.creem_credit_account_id)));
       }
+      // Refresh after the grant block, so a retry after a failed balance read still refreshes.
+      await store.setBalance(accountId, parseCredits(await creem.balance(account.creem_credit_account_id)));
     }
     // Step 4: processed only after step 3 succeeds.
     await store.markEventProcessed(ev.id);

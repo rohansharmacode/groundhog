@@ -13,6 +13,7 @@
     "db:migrate": "tsx scripts/migrate.ts"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.16.0",
     "next": "^15.1.0",
     "pg": "^8.23.1",
     "qrcode.react": "^4.2.0",

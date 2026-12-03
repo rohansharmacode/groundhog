@@ -1,9 +1,29 @@
 import type { ReactNode } from "react";
-import { Instrument_Serif, Red_Hat_Mono, Red_Hat_Text } from "next/font/google";
+import localFont from "next/font/local";
 
-const serif = Instrument_Serif({ weight: "400", style: ["normal", "italic"], subsets: ["latin"], variable: "--font-serif", display: "swap" });
-const sans = Red_Hat_Text({ weight: ["400", "500", "600"], subsets: ["latin"], variable: "--font-sans", display: "swap" });
-const mono = Red_Hat_Mono({ weight: ["400", "500"], subsets: ["latin"], variable: "--font-mono", display: "swap" });
+// Fonts are self-hosted (OFL, from Fontsource) so the build does not fetch from Google Fonts.
+const serif = localFont({
+  src: [
+    { path: "./fonts/instrument-serif-latin-400-normal.woff2", weight: "400", style: "normal" },
+    { path: "./fonts/instrument-serif-latin-400-italic.woff2", weight: "400", style: "italic" },
+  ],
+  variable: "--font-serif", display: "swap",
+});
+const sans = localFont({
+  src: [
+    { path: "./fonts/red-hat-text-latin-400-normal.woff2", weight: "400", style: "normal" },
+    { path: "./fonts/red-hat-text-latin-500-normal.woff2", weight: "500", style: "normal" },
+    { path: "./fonts/red-hat-text-latin-600-normal.woff2", weight: "600", style: "normal" },
+  ],
+  variable: "--font-sans", display: "swap",
+});
+const mono = localFont({
+  src: [
+    { path: "./fonts/red-hat-mono-latin-400-normal.woff2", weight: "400", style: "normal" },
+    { path: "./fonts/red-hat-mono-latin-500-normal.woff2", weight: "500", style: "normal" },
+  ],
+  variable: "--font-mono", display: "swap",
+});
 
 export const metadata = { title: "Groundhog · backtest console", description: "Backtesting for AI agents on a frozen web." };
 

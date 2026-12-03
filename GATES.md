@@ -45,3 +45,16 @@ Run 2026-12-03 on local Postgres 16 and `next start`. Real Keenable and the real
 | Degraded flag | `GET /v1/runs/{id}` | 200 | `degraded` true (every search came from `query_time`) |
 
 Notes: the score uses a fixed stub forecast of 0.4, so it shows the pipeline only. Not run: Time Machine (G1 returns 403 on this key, so every call fell back), a real model, the webhook top-up.
+
+## Phase 1 thin slice (deployed)
+
+Run 2026-12-03 01:42 UTC on https://groundhog-green.vercel.app/ (main 13f91db), set 2026-09-01-mixed, mode frozen, model claude-haiku-5-5, run run_3bf9d5b6-c4ca-4506-9627-8f871206be96.
+
+| Check | Result |
+| --- | --- |
+| Real Claude forecasts | PASS: 9 of 20 done (q001 p=0.82 vs market 90%, q005 p=0.96 vs 72%, q008 p=0.04 vs 3%) |
+| Keenable served docs | PASS: 125 docs over 23+ searches, 0 leaked |
+| Credits count down | PASS: 30 to 1 in CREEM test mode |
+| 402 at zero | PASS: "402 payment_required on q010. balance=1 required=2" |
+
+First attempt (01:12 UTC, main 47ef3de) failed with 503 on q001, UI model claude-sonnet-4-5. Fix 13f91db: UI default model claude-haiku-5-5, UI retries 503, route logs the retry cause.

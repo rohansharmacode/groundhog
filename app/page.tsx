@@ -12,7 +12,7 @@ import { BurnChart, ForecastChart, type BurnMark, type BurnPoint } from "./compo
 import { EventLog, type LogLine } from "./components/EventLog";
 import "./globals.css";
 
-const SET_ID = MOCK ? MOCK_SET.id : (process.env.NEXT_PUBLIC_SET_ID ?? "demo");
+const SET_ID = MOCK ? MOCK_SET.id : (process.env.NEXT_PUBLIC_SET_ID ?? "2026-09-01-mixed");
 const MODEL = process.env.NEXT_PUBLIC_MODEL ?? "claude-sonnet-4-5";
 const REPLAY_IDS: Record<RunMode, string> = MOCK
   ? { frozen: "replay_frozen", live: "replay_live" }
@@ -194,7 +194,7 @@ export default function Home() {
 
   const cur = views[tab];
   const qs = cur?.questions ?? [];
-  const asOf = cur?.run.as_of ?? views.frozen?.run.as_of ?? views.live?.run.as_of ?? (MOCK ? MOCK_SET.as_of : (process.env.NEXT_PUBLIC_SET_AS_OF ?? ""));
+  const asOf = cur?.run.as_of ?? views.frozen?.run.as_of ?? views.live?.run.as_of ?? (MOCK ? MOCK_SET.as_of : (process.env.NEXT_PUBLIC_SET_AS_OF ?? "2026-09-01T00:00:00Z"));
   const done = qs.filter((q) => q.status === "done").length;
   const served = qs.reduce((s, q) => s + q.docs_served, 0);
   const leaked = qs.reduce((s, q) => s + q.docs_leaked, 0);

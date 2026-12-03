@@ -17,6 +17,8 @@ export function ScorePanel({ frozen, live }: { frozen: RunView | null; live: Run
         <h2>Eval: frozen vs control</h2>
         <span className="hint">Brier, lower is better</span>
         <span className="spacer" />
+        {frozen?.run.contaminated && <span className="tag bad">FROZEN · CONTAMINATED</span>}
+        {live?.run.contaminated && <span className="tag bad">CONTROL · CONTAMINATED</span>}
         {stub && <span className="tag bad">STUB MODEL · NOT A REAL RESULT</span>}
       </div>
       <div className="panel-b">
@@ -40,11 +42,13 @@ export function ScorePanel({ frozen, live }: { frozen: RunView | null; live: Run
                 <tr><td>Beat market</td>{cell(a ? `${a.beat_market_count} / ${a.n_market}` : "–")}{cell(b ? `${b.beat_market_count} / ${b.n_market}` : "–")}</tr>
                 <tr><td>Documents served</td>{cell(a?.docs_served ?? "–")}{cell(b?.docs_served ?? "–")}</tr>
                 <tr><td>Documents leaked</td>{cell(a?.docs_leaked ?? "–", a && a.docs_leaked > 0 ? "bad" : "")}{cell(b?.docs_leaked ?? "–", b && b.docs_leaked > 0 ? "bad" : "")}</tr>
+                <tr><td>Contaminated</td>{cell(frozen ? (frozen.run.contaminated ? "yes" : "no") : "–", frozen?.run.contaminated ? "bad" : "")}{cell(live ? (live.run.contaminated ? "yes" : "no") : "–", live?.run.contaminated ? "bad" : "")}</tr>
                 <tr><td>Credits spent</td>{cell(a?.credits_spent ?? "–")}{cell(b?.credits_spent ?? "–")}</tr>
                 <tr><td>Keenable cost (USD)</td>{cell(a ? a.keenable_cost_usd : "–", "dim")}{cell(b ? b.keenable_cost_usd : "–", "dim")}</tr>
               </tbody>
             </table>
             {a && a.docs_leaked === 0 && <div className="callout ok">Frozen run: {a.docs_served} documents served, 0 after the cutoff.</div>}
+            {b && b.docs_leaked === 0 && <div className="callout">Control run: {b.docs_served} documents served, 0 after the cutoff.</div>}
             {b && b.docs_leaked > 0 && <div className="callout">Control run: {b.docs_leaked} of {b.docs_served} documents came from after the cutoff.</div>}
           </>
         )}

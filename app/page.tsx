@@ -71,7 +71,7 @@ export default function Home() {
   /** Packs from the last 402 body. The server lists packs only there. */
   const lastPacks = useRef<PaymentRequired["packs"]>([]);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
-  const [introOpen, setIntroOpen] = useState(true);
+  const [introOpen, setIntroOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [keysOpen, setKeysOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -80,9 +80,9 @@ export default function Home() {
     let h: HistoryEntry[] = [];
     try { const x = JSON.parse(localStorage.getItem("groundhog.history") ?? "[]"); if (Array.isArray(x)) h = x; } catch { /* ignore */ }
     setHistory(h);
+    try { setIntroOpen(localStorage.getItem("groundhog.intro") !== "off"); } catch { setIntroOpen(true); }
     // A checkout return restores its own run.
     if (new URL(window.location.href).searchParams.get("checkout_id")) return;
-    try { if (localStorage.getItem("groundhog.intro") === "off") setIntroOpen(false); } catch { /* ignore */ }
     const pick = (m: RunMode) => h.find((e) => e.mode === m && !e.replay);
     const newest = h.find((e) => !e.replay);
     void (async () => {

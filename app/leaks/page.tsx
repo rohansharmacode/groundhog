@@ -90,6 +90,8 @@ export default function LeaksPage() {
                 <p className="lead lk-say">
                   {t.live_post_cutoff === 0
                     ? `On the live web the same model scores ${n3(lb)}, on the frozen web ${n3(fb)}. It read no pages captured after the cutoff.`
+                    : gain === 0
+                    ? `On the live web the same model scores ${n3(lb)}, the same as on the frozen web. It still read ${plural(t.live_post_cutoff, "page")} captured after the cutoff. The frozen score is the honest one.`
                     : gain > 0
                     ? `On the live web the same model scores ${n3(lb)}, ${gain.toFixed(3)} better than on the frozen web, because it read ${plural(t.live_post_cutoff, "page")} captured after the cutoff. The frozen score is the honest one.`
                     : `On the live web the same model scores ${n3(lb)}, ${(-gain).toFixed(3)} worse than on the frozen web. It still read ${plural(t.live_post_cutoff, "page")} captured after the cutoff, so do not trust the live score. The frozen score is the honest one.`}

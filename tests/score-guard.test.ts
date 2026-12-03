@@ -84,6 +84,7 @@ describe("question set file", () => {
     const yes = qs.filter((x) => x.outcome === 1).length;
     expect(yes).toBeGreaterThanOrEqual(8);
     expect(yes).toBeLessThanOrEqual(12);
+    for (const x of qs) expect(x.source_url).toMatch(/^https?:\/\//);
     for (const x of qs) expect(Date.parse(x.resolved_at)).toBeGreaterThan(Date.parse(x.as_of) + 14 * 86400e3);
   });
 });
@@ -107,5 +108,20 @@ describe("creditsAtLeast", () => {
     expect(creditsAtLeast("10", "10.000000")).toBe(true);
     expect(creditsAtLeast("9.999999", "10")).toBe(false);
     expect(creditsAtLeast("x", "1")).toBe(false);
+  });
+});
+
+import { capRationale, rejectCallerAsOf } from "../lib/frozen-input";
+
+describe("frozen input", () => {
+  it("returns 400 when the caller sends as_of", () => {
+    expect(rejectCallerAsOf({ run_id: "r", query: "x", as_of: "2020-01-01T00:00:00Z" })?.status).toBe(400);
+    expect(rejectCallerAsOf({ run_id: "r", query: "x" })).toBeNull();
+    expect(rejectCallerAsOf(null)?.status).toBe(400);
+  });
+  it("caps a rationale under 60 words", () => {
+    const long = Array.from({ length: 100 }, (_, i) => `w${i}`).join(" ");
+    expect(capRationale(long).split(" ")).toHaveLength(59);
+    expect(capRationale("short one")).toBe("short one");
   });
 });

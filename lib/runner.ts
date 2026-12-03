@@ -1,4 +1,5 @@
 import type Anthropic from "@anthropic-ai/sdk";
+import { capRationale } from "./frozen-input";
 import type { BillableCall, MeterOutcome, MeterRequest } from "./meter";
 import type {
   Decimal,
@@ -569,7 +570,7 @@ async function finish(
     run_id: run.id,
     question_id: questionId,
     probability,
-    rationale: typeof input.rationale === "string" ? input.rationale : "",
+    rationale: typeof input.rationale === "string" ? capRationale(input.rationale) : "",
     model_cost_usd: modelCostUsd(run.model, usage.input_tokens, usage.output_tokens),
   };
   const row: RunnerRunQuestion = { run_id: run.id, question_id: questionId, status: "done", transcript: messages, pending_tool_use: null, usage };

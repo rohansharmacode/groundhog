@@ -1,10 +1,18 @@
 {
-  "set": { "id": "demo-sept-2026", "as_of": "2026-09-01T00:00:00+00:00", "label": "Demo set, 1 September 2026" },
+  "set": {"id": "demo-sept-2026", "as_of": "2026-09-01T00:00:00+00:00", "label": "Demo set, 1 September 2026"},
   "questions": [
-    { "id": "q1", "text": "Will the Fed cut rates at its September 2026 meeting?", "market": 0.62, "outcome": 1, "p_frozen": 0.58, "p_live": 0.97, "queries": ["fed september 2026 rate decision", "fomc minutes august 2026"], "hosts": ["reuters.com", "federalreserve.gov"] },
-    { "id": "q2", "text": "Will BTC close above 100k USD on 30 September 2026?", "market": 0.35, "outcome": 0, "p_frozen": 0.3, "p_live": 0.04, "queries": ["bitcoin price forecast september 2026"], "hosts": ["coindesk.com", "bloomberg.com"] },
-    { "id": "q3", "text": "Will the company release its flagship model before 1 October 2026?", "market": null, "outcome": 1, "p_frozen": 0.5, "p_live": 0.95, "queries": ["flagship model release date", "launch event october"], "hosts": ["theverge.com", "techcrunch.com"] },
-    { "id": "q4", "text": "Will the national team win the qualifier on 9 September 2026?", "market": 0.55, "outcome": 0, "p_frozen": 0.6, "p_live": 0.05, "queries": ["qualifier preview lineup"], "hosts": ["bbc.co.uk", "espn.com"] }
+    {"id": "q1", "text": "Will the Fed cut rates at its September 2026 meeting?", "market": 0.62, "outcome": 1, "p_frozen": 0.58, "p_live": 0.97, "queries": ["fed september 2026 rate decision", "fomc minutes august 2026"], "hosts": ["reuters.com", "federalreserve.gov"]},
+    {"id": "q2", "text": "Will BTC close above 100k USD on 30 September 2026?", "market": 0.35, "outcome": 0, "p_frozen": 0.3, "p_live": 0.04, "queries": ["bitcoin price forecast september 2026"], "hosts": ["coindesk.com", "bloomberg.com"]},
+    {"id": "q3", "text": "Will the company release its flagship model before 1 October 2026?", "market": null, "outcome": 1, "p_frozen": 0.5, "p_live": 0.95, "queries": ["flagship model release date", "launch event october"], "hosts": ["theverge.com", "techcrunch.com"]},
+    {"id": "q4", "text": "Will the national team win the qualifier on 9 September 2026?", "market": 0.55, "outcome": 0, "p_frozen": 0.6, "p_live": 0.05, "queries": ["qualifier preview lineup"], "hosts": ["bbc.co.uk", "espn.com"]},
+    {"id": "q5", "text": "Will the ECB hold its deposit rate on 10 September 2026?", "market": 0.71, "outcome": 1, "p_frozen": 0.74, "p_live": 0.98, "queries": ["ecb september 2026 decision expectations", "eurozone inflation august 2026 flash"], "hosts": ["ecb.europa.eu", "ft.com"]},
+    {"id": "q6", "text": "Will US August 2026 CPI YoY print at or above 3.0%?", "market": 0.44, "outcome": 0, "p_frozen": 0.41, "p_live": 0.03, "queries": ["us cpi august 2026 consensus", "core inflation trend july 2026"], "hosts": ["bls.gov", "wsj.com"]},
+    {"id": "q7", "text": "Will the S&P 500 close September 2026 above its August close?", "market": 0.52, "outcome": 1, "p_frozen": 0.55, "p_live": 0.96, "queries": ["s&p 500 september seasonality", "equity outlook september 2026"], "hosts": ["cnbc.com", "marketwatch.com"]},
+    {"id": "q8", "text": "Will a Category 4+ hurricane make US landfall before 1 October 2026?", "market": 0.28, "outcome": 0, "p_frozen": 0.22, "p_live": 0.04, "queries": ["atlantic hurricane season forecast 2026", "noaa outlook september"], "hosts": ["noaa.gov", "weather.com"]},
+    {"id": "q9", "text": "Will the open-weights model top the public leaderboard by 30 September 2026?", "market": null, "outcome": 0, "p_frozen": 0.35, "p_live": 0.06, "queries": ["open weights leaderboard august 2026"], "hosts": ["huggingface.co", "arxiv.org"]},
+    {"id": "q10", "text": "Will Brent crude settle above 80 USD on 30 September 2026?", "market": 0.39, "outcome": 0, "p_frozen": 0.37, "p_live": 0.05, "queries": ["brent price outlook q3 2026", "opec meeting september 2026"], "hosts": ["reuters.com", "oilprice.com"]},
+    {"id": "q11", "text": "Will the UK unemployment rate for July 2026 be reported above 4.5%?", "market": 0.47, "outcome": 1, "p_frozen": 0.5, "p_live": 0.93, "queries": ["uk labour market july 2026 forecast"], "hosts": ["ons.gov.uk", "bbc.co.uk"]},
+    {"id": "q12", "text": "Will the Senate pass the appropriations bill before 30 September 2026?", "market": 0.33, "outcome": 0, "p_frozen": 0.3, "p_live": 0.07, "queries": ["appropriations bill september 2026 senate vote", "shutdown odds 2026"], "hosts": ["politico.com", "apnews.com"]}
   ],
-  "leaked_per_question": [2, 1, 3, 2]
+  "leaked_per_question": [2, 1, 3, 2, 1, 2, 3, 1, 2, 2, 1, 3]
 }

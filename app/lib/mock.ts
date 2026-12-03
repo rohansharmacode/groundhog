@@ -65,7 +65,7 @@ export const mockApi: Api = {
         ],
       });
     }
-    await new Promise((res) => setTimeout(res, 800));
+    await new Promise((res) => setTimeout(res, 600 + Math.random() * 700));
     balance -= COST;
     r.done += 1;
     if (r.done === data.questions.length) r.run.status = "done";

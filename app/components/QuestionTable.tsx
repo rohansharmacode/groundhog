@@ -1,5 +1,5 @@
 "use client";
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { QuestionView } from "../lib/api";
 import { brier, f3, pct } from "../lib/format";
 
@@ -7,9 +7,17 @@ const STATUS: Record<QuestionView["status"], string> = {
   queued: "queued", running: "running", paused_payment: "paused 402", done: "done", error: "error",
 };
 
-/** Per question eval table. Click a row for the search trace. */
-export function QuestionTable({ qs }: { qs: QuestionView[] }) {
-  const [open, setOpen] = useState<string | null>(null);
+type SortKey = "idx" | "status" | "calls" | "docs" | "leaked" | "p" | "delta" | "brier";
+type Filter = "all" | "active" | "done" | "leaked" | "disagree";
+const ORDER: Record<QuestionView["status"], number> = { running: 0, paused_payment: 1, error: 2, queued: 3, done: 4 };
+
+/** Per question eval table. Sort by header, filter by chip, click a row for the search trace. */
+export function QuestionTable({ qs, focus, onFocus }: { qs: QuestionView[]; focus?: string | null; onFocus?: (id: string | null) => void }) {
+  const [openLocal, setOpenLocal] = useState<string | null>(null);
+  const open = focus !== undefined ? focus : openLocal;
+  const setOpen = onFocus ?? setOpenLocal;
+  const [sort, setSort] = useState<{ k: SortKey; dir: 1 | -1 }>({ k: "idx", dir: 1 });
+  const [filter, setFilter] = useState<Filter>("all");
   const prev = useRef<Record<string, string>>({});
   const [flash, setFlash] = useState<Set<string>>(new Set());
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -28,20 +36,67 @@ export function QuestionTable({ qs }: { qs: QuestionView[] }) {
   }, [qs]);
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
 
-  if (qs.length === 0) return <div className="empty">No run loaded. Configure a run on the left and press Run.</div>;
+  const rows = useMemo(() => {
+    const idx = new Map(qs.map((q, i) => [q.question_id, i]));
+    const val = (q: QuestionView): number => {
+      const p = q.probability, m = q.market_prob_at_as_of;
+      switch (sort.k) {
+        case "status": return ORDER[q.status];
+        case "calls": return q.queries.length;
+        case "docs": return q.docs_served;
+        case "leaked": return q.docs_leaked;
+        case "p": return p ?? -1;
+        case "delta": return p !== null && m !== null ? Math.abs(p - m) : -1;
+        case "brier": return q.outcome !== null && p !== null ? brier(p, q.outcome) : -1;
+        default: return idx.get(q.question_id)!;
+      }
+    };
+    const keep = (q: QuestionView) =>
+      filter === "all" ? true
+      : filter === "active" ? q.status !== "done" && q.status !== "queued"
+      : filter === "done" ? q.status === "done"
+      : filter === "leaked" ? q.docs_leaked > 0
+      : q.probability !== null && q.market_prob_at_as_of !== null && Math.abs(q.probability - q.market_prob_at_as_of) >= 0.15;
+    return qs.filter(keep).sort((a, b) => (val(a) - val(b)) * sort.dir || idx.get(a.question_id)! - idx.get(b.question_id)!);
+  }, [qs, sort, filter]);
+
+  if (qs.length === 0) return <div className="empty">No run loaded. Press <span className="kbd">Ctrl</span> <span className="kbd">K</span> or Run to start.</div>;
+
+  const counts: Record<Filter, number> = {
+    all: qs.length,
+    active: qs.filter((q) => q.status !== "done" && q.status !== "queued").length,
+    done: qs.filter((q) => q.status === "done").length,
+    leaked: qs.filter((q) => q.docs_leaked > 0).length,
+    disagree: qs.filter((q) => q.probability !== null && q.market_prob_at_as_of !== null && Math.abs(q.probability - q.market_prob_at_as_of) >= 0.15).length,
+  };
+  const th = (k: SortKey, label: string, cls = "") => (
+    <th className={`sortable ${cls} ${sort.k === k ? "on" : ""}`} onClick={() => setSort((s) => ({ k, dir: s.k === k ? (s.dir === 1 ? -1 : 1) : k === "idx" ? 1 : -1 }))}>
+      {label}<span className="arrow">{sort.k === k ? (sort.dir === 1 ? "↑" : "↓") : ""}</span>
+    </th>
+  );
 
   return (
+    <div>
+      <div className="chips">
+        {(["all", "active", "done", "leaked", "disagree"] as Filter[]).map((f) => (
+          <button key={f} className={`chip ${filter === f ? "on" : ""}`} onClick={() => setFilter(f)}>
+            {f === "disagree" ? "|Δ| ≥ 15pt" : f}<span className="n">{counts[f]}</span>
+          </button>
+        ))}
+      </div>
     <div style={{ overflowX: "auto" }}>
       <table className="tbl">
         <thead>
           <tr>
-            <th style={{ width: 28 }}>#</th><th>Question</th><th>Status</th>
-            <th className="r">Calls</th><th className="r">Docs</th><th className="r">Leaked</th>
-            <th>Forecast vs market</th><th className="r">Δ</th><th className="r">Outcome</th><th className="r">Brier</th>
+            {th("idx", "#")}<th>Question</th>{th("status", "Status")}
+            {th("calls", "Calls", "r")}{th("docs", "Docs", "r")}{th("leaked", "Leaked", "r")}
+            {th("p", "Forecast vs market")}{th("delta", "Δ", "r")}<th className="r">Outcome</th>{th("brier", "Brier", "r")}
           </tr>
         </thead>
         <tbody>
-          {qs.map((q, i) => {
+          {rows.length === 0 && <tr><td colSpan={10} className="empty">No question matches this filter.</td></tr>}
+          {rows.map((q) => {
+            const i = qs.indexOf(q);
             const p = q.probability, m = q.market_prob_at_as_of;
             const d = p !== null && m !== null ? p - m : null;
             const isOpen = open === q.question_id;
@@ -69,7 +124,7 @@ export function QuestionTable({ qs }: { qs: QuestionView[] }) {
                   <td className="r num">{q.outcome !== null && p !== null ? f3(brier(p, q.outcome)) : "–"}</td>
                 </tr>
                 {isOpen && (
-                  <tr><td colSpan={10} style={{ padding: 0, background: "var(--panel-2)" }}>
+                  <tr className="trace-row"><td colSpan={10} style={{ padding: 0, background: "var(--panel-2)" }}>
                     <div className="trace">
                       <div>
                         <h4>web_search queries</h4>
@@ -87,6 +142,7 @@ export function QuestionTable({ qs }: { qs: QuestionView[] }) {
           })}
         </tbody>
       </table>
+    </div>
     </div>
   );
 }

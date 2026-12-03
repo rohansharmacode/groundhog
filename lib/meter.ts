@@ -154,9 +154,9 @@ export async function meteredCall<T>(deps: MeterDeps, req: MeterRequest, call: B
   } catch {
     try {
       await creem.reverse(creemAccount, transactionId, `rev:${key}`);
-    } catch {
-      // Row stays debited. Run start recovery reverses it (step 8).
-      return fail(502, "upstream_failed_reverse_pending");
+    } catch (e) {
+      // Row stays debited. Step 8 reverses it: at run start, or when the runner retries this question.
+      if (!isAlreadyReversed(e)) return fail(502, "upstream_failed_reverse_pending");
     }
     await store.addBalance(req.accountId, req.credits);
     await store.updateToolCall(key, { state: "reversed" });
@@ -168,26 +168,64 @@ export async function meteredCall<T>(deps: MeterDeps, req: MeterRequest, call: B
   return { ok: true, status: 200, result: out.result, credits_charged: req.credits, tool_call_id: key, replayed: false };
 }
 
-/** Section 9 step 8, at run start. Returns the CREEM balance as integer credits. */
+/**
+ * True when CREEM refuses a reverse because the transaction is already reversed.
+ * Step 8 treats that as success: the credits are back in CREEM.
+ */
+export function isAlreadyReversed(e: unknown): boolean {
+  if (!(e instanceof CreemError)) return false;
+  if (e.code && /already_reversed|already reversed/i.test(e.code)) return true;
+  return e.status >= 400 && e.status < 500 && /already\s+(been\s+)?reversed/i.test(e.message);
+}
+
+/** Step 8 for one open row. Reserved: add back and delete. Debited: reverse in CREEM, add back, mark reversed. */
+async function recoverRow(deps: MeterDeps, accountId: string, creemAccount: string, row: ToolCall): Promise<void> {
+  const { store, creem } = deps;
+  if (row.state === "reserved") {
+    await store.addBalance(accountId, row.credits);
+    await store.deleteToolCall(row.id);
+  } else if (row.state === "debited") {
+    const txId = (row.result as { creem_transaction_id?: string } | null)?.creem_transaction_id;
+    if (txId) {
+      try {
+        await creem.reverse(creemAccount, txId, `rev:${row.id}`);
+      } catch (e) {
+        if (!isAlreadyReversed(e)) throw e;
+      }
+    }
+    await store.addBalance(accountId, row.credits);
+    await store.updateToolCall(row.id, { state: "reversed" });
+  }
+}
+
+async function creemAccountOf(deps: MeterDeps, accountId: string): Promise<string> {
+  const account = await deps.store.getAccount(accountId);
+  if (!account?.creem_credit_account_id) throw new Error("account has no CREEM credit account");
+  return account.creem_credit_account_id;
+}
+
+/**
+ * Section 9 step 8, at run start. Returns the CREEM balance as integer credits.
+ * listOpenToolCalls skips rows of questions that are still in flight (running with a live lease).
+ */
 export async function recoverAccount(deps: MeterDeps, accountId: string): Promise<number> {
   const { store, creem } = deps;
-  const account = await store.getAccount(accountId);
-  if (!account?.creem_credit_account_id) throw new Error("account has no CREEM credit account");
-  const creemAccount = account.creem_credit_account_id;
-  for (const row of await store.listOpenToolCalls(accountId)) {
-    if (row.state === "reserved") {
-      await store.addBalance(accountId, row.credits);
-      await store.deleteToolCall(row.id);
-    } else if (row.state === "debited") {
-      const txId = (row.result as { creem_transaction_id?: string } | null)?.creem_transaction_id;
-      if (txId) await creem.reverse(creemAccount, txId, `rev:${row.id}`);
-      await store.addBalance(accountId, row.credits);
-      await store.updateToolCall(row.id, { state: "reversed" });
-    }
-  }
+  const creemAccount = await creemAccountOf(deps, accountId);
+  for (const row of await store.listOpenToolCalls(accountId)) await recoverRow(deps, accountId, creemAccount, row);
   const bal = parseCredits(await creem.balance(creemAccount));
   await store.setBalance(accountId, bal);
   return bal;
+}
+
+/**
+ * Section 9 step 8 for one question. Call it only while holding the question lease,
+ * so that no other request has a call of this question in flight. Throws when a reverse fails.
+ */
+export async function recoverQuestion(deps: MeterDeps, accountId: string, runId: string, questionId: string): Promise<void> {
+  const rows = await deps.store.listOpenToolCallsOfQuestion(runId, questionId);
+  if (rows.length === 0) return;
+  const creemAccount = await creemAccountOf(deps, accountId);
+  for (const row of rows) await recoverRow(deps, accountId, creemAccount, row);
 }
 
 let defaults: MeterDeps | null = null;

@@ -1,18 +1,20 @@
+import { accountFromRequest, unauthorized } from "../../../../../../../lib/auth";
+import { pgStore } from "../../../../../../../lib/db";
 import { executeQuestion } from "../../../../../../../lib/runner";
-import { getApiKeyResolver, getRunnerDeps, RunnerNotWiredError } from "../../../../../../../lib/runner-deps";
+import { getRunnerDeps, RunnerNotWiredError } from "../../../../../../../lib/runner-deps";
 
-/** Section 10: POST /v1/runs/{id}/questions/{qid}/execute. 200 with the forecast, or 402. */
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+/** Section 10: POST /v1/runs/{id}/questions/{qid}/execute. 200 with the forecast, 402, or 503 to retry. */
 export async function POST(req: Request, ctx: { params: Promise<{ id: string; qid: string }> }): Promise<Response> {
   const { id, qid } = await ctx.params;
-  const m = /^Bearer (gh_\S+)$/.exec(req.headers.get("authorization") ?? "");
-  if (!m) return Response.json({ error: "unauthorized" }, { status: 401 });
-
   try {
-    const accountId = await getApiKeyResolver()(m[1]);
-    if (!accountId) return Response.json({ error: "unauthorized" }, { status: 401 });
+    const account = await accountFromRequest(req, pgStore);
+    if (!account) return unauthorized();
     const deps = getRunnerDeps();
     const run = await deps.db.getRun(id);
-    if (!run || run.account_id !== accountId) return Response.json({ error: "not_found" }, { status: 404 });
+    if (!run || run.account_id !== account.id) return Response.json({ error: "not_found" }, { status: 404 });
 
     const out = await executeQuestion(deps, id, qid);
     switch (out.kind) {
@@ -21,7 +23,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string; qi
       case "payment_required":
         return Response.json(out.body, { status: 402 });
       case "retry":
-        return Response.json({ error: "retry", message: out.message }, { status: 503, headers: { "retry-after": "2" } });
+        return Response.json({ error: "retry", retryable: true }, { status: 503, headers: { "retry-after": "2" } });
       case "busy":
         return Response.json({ error: "busy" }, { status: 409 });
       case "not_found":

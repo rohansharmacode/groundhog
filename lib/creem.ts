@@ -127,6 +127,11 @@ export class CreemClient implements CreemLedger {
   createWebhook(url: string, name: string, events: string[]) {
     return this.request<{ id: string; secret?: string }>("POST", "/v1/webhooks", { url, name, events });
   }
+  /** GET /v1/webhooks/{id}/secret. For when create returns no secret. Never log the result. */
+  async webhookSecret(id: string): Promise<string | null> {
+    const r = await this.request<{ secret?: string }>("GET", `/v1/webhooks/${enc(id)}/secret`);
+    return typeof r.secret === "string" && r.secret ? r.secret : null;
+  }
 }
 
 function enc(s: string) {

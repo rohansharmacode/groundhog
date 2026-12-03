@@ -40,7 +40,10 @@ export class FakeStore implements MoneyStore {
     this.accounts.get(id)!.balance_cached += n;
   }
   async setBalance(id: string, n: number) {
-    this.accounts.get(id)!.balance_cached = n;
+    const reserved = [...this.toolCalls.values()]
+      .filter((t) => this.runAccount.get(t.run_id) === id && t.state === "reserved")
+      .reduce((a, t) => a + t.credits, 0);
+    this.accounts.get(id)!.balance_cached = Math.max(0, n - reserved);
   }
   async getToolCall(id: string) {
     await tick();
@@ -62,8 +65,15 @@ export class FakeStore implements MoneyStore {
   async deleteToolCall(id: string) {
     this.toolCalls.delete(id);
   }
+  /** Questions in flight (running with a live lease). Their rows are skipped. */
+  inFlight = new Set<string>();
   async listOpenToolCalls(accountId: string) {
-    return [...this.toolCalls.values()].filter((t) => this.runAccount.get(t.run_id) === accountId && (t.state === "reserved" || t.state === "debited"));
+    return [...this.toolCalls.values()].filter(
+      (t) => this.runAccount.get(t.run_id) === accountId && (t.state === "reserved" || t.state === "debited") && !this.inFlight.has(`${t.run_id}:${t.question_id}`),
+    );
+  }
+  async listOpenToolCallsOfQuestion(runId: string, questionId: string) {
+    return [...this.toolCalls.values()].filter((t) => t.run_id === runId && t.question_id === questionId && (t.state === "reserved" || t.state === "debited"));
   }
   async setQuestionStatus(runId: string, qid: string, status: RunQuestionStatus) {
     this.questionStatus.set(`${runId}:${qid}`, status);
@@ -95,7 +105,8 @@ export class FakeCreem implements CreemLedger {
   debitCalls: string[] = [];
   creditCalls: string[] = [];
   reverseCalls: string[] = [];
-  failNextDebit: "timeout" | null = null;
+  /** "timeout": fails before the debit applies. "applied_timeout": the debit applies, then the call times out. */
+  failNextDebit: "timeout" | "applied_timeout" | null = null;
   failNextCredit = false;
   private seq = 0;
 
@@ -125,10 +136,9 @@ export class FakeCreem implements CreemLedger {
   async debit(account: string, amount: string, _ref: string, key: string) {
     await tick();
     this.debitCalls.push(key);
-    if (this.failNextDebit) {
-      this.failNextDebit = null;
-      throw new Error("timeout");
-    }
+    const failMode = this.failNextDebit;
+    this.failNextDebit = null;
+    if (failMode === "timeout") throw new Error("timeout");
     const prev = this.byKey.get(key);
     if (prev) return prev;
     const bal = this.balances.get(account) ?? 0;
@@ -139,6 +149,7 @@ export class FakeCreem implements CreemLedger {
     const t = this.tx(account, "debit", amount, key);
     this.balances.set(account, bal - Number(amount));
     this.txs.set(t.id, { account, side: "debit", amount: Number(amount) });
+    if (failMode === "applied_timeout") throw new Error("timeout");
     return t;
   }
 

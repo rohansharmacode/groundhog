@@ -1,14 +1,20 @@
 import { describe, expect, it } from "vitest";
 import type Anthropic from "@anthropic-ai/sdk";
+import { CreemError } from "../lib/creem";
+import { buildRunView } from "../lib/run-view";
+import type { RunData } from "../lib/runner-db";
+import { meteredCall, recoverAccount, recoverQuestion, type BillableCall, type MeterDeps, type MeterRequest } from "../lib/meter";
 import {
   BUDGET,
   executeQuestion,
+  LEASE_MS,
   modelCostUsd,
-  type MeterBegin,
   type PendingToolUse,
   type RunnerDeps,
+  type RunnerRunQuestion,
 } from "../lib/runner";
-import type { Forecast, PaymentRequired, Question, Run, RunQuestion, ToolCall, ToolCallKind } from "../lib/types";
+import type { Forecast, Question, Run, ServedDocument, ToolCall } from "../lib/types";
+import { FakeCreem, FakeStore } from "./fakes";
 
 // ---------------------------------------------------------------- mocks
 
@@ -21,76 +27,86 @@ const Q: Question = {
   resolution_criteria: "YES if X.", resolved_at: "2026-10-01T00:00:00Z", outcome: 1,
   market_prob_at_as_of: 0.4, source: "curated", source_url: "https://example.com", category: "test",
 };
+const CREEM_ACC = "ca_1";
 
-/** Section 9 semantics in memory. Integer credits. */
-class FakeMeter {
-  balance: number;
-  rows = new Map<string, ToolCall>();
-  debits: string[] = [];
-  reversals: string[] = [];
+/** The real section 9 meter (meteredCall) over the fake store and the fake CREEM ledger. */
+class TestMeter {
+  store = new FakeStore();
+  creem = new FakeCreem();
   beginCalls: string[] = [];
+  mdeps: MeterDeps = { store: this.store, creem: this.creem, checkoutUrl: async () => "https://checkout.test/x" };
   constructor(balance: number) {
-    this.balance = balance;
+    this.store.accounts.set(RUN.account_id, {
+      id: RUN.account_id, creem_customer_id: "cust_1", creem_credit_account_id: CREEM_ACC, balance_cached: balance, api_key_hash: "h",
+    });
+    this.store.runAccount.set(RUN.id, RUN.account_id);
+    this.creem.balances.set(CREEM_ACC, balance);
+  }
+  get balance() {
+    return this.store.accounts.get(RUN.account_id)!.balance_cached;
+  }
+  get debits() {
+    return [...this.creem.byKey.values()].filter((t) => t.entries?.[0]?.side === "debit" && !t.reversal_of).map((t) => t.idempotency_key);
+  }
+  get reversals() {
+    return [...this.store.toolCalls.values()].filter((t) => t.state === "reversed").map((t) => t.id);
+  }
+  get rows(): Map<string, ToolCall> {
+    return this.store.toolCalls;
   }
   credit(n: number) {
-    this.balance += n;
+    this.store.accounts.get(RUN.account_id)!.balance_cached += n;
+    this.creem.balances.set(CREEM_ACC, (this.creem.balances.get(CREEM_ACC) ?? 0) + n);
   }
-  async begin(key: string, runId: string, questionId: string, kind: ToolCallKind, credits: number): Promise<MeterBegin> {
-    this.beginCalls.push(key);
-    const row = this.rows.get(key);
-    if (row?.state === "settled") return { status: "settled", result: row.result };
-    if (this.balance < credits) {
-      const body: PaymentRequired = {
-        error: "payment_required", code: "insufficient_credits", balance: String(this.balance),
-        required: String(credits), checkout_url: "https://checkout.test/x",
-        packs: [{ id: "pack_1k", credits: 1000, price_usd: "10.00" }],
-      };
-      return { status: "payment_required", body };
-    }
-    this.balance -= credits;
-    this.debits.push(key);
-    this.rows.set(key, { id: key, run_id: runId, question_id: questionId, kind, credits, keenable_cost_usd: null, state: "debited", result: null });
-    return { status: "debited" };
+  call<T>(req: MeterRequest, fn: BillableCall<T>) {
+    this.beginCalls.push(`${req.runId}:${req.questionId}:${req.toolUseId}`);
+    return meteredCall(this.mdeps, req, fn);
   }
-  async settle(key: string, cost: string, result: unknown) {
-    const row = this.rows.get(key)!;
-    row.state = "settled";
-    row.keenable_cost_usd = cost;
-    row.result = result;
-  }
-  async reverse(key: string) {
-    const row = this.rows.get(key)!;
-    this.balance += row.credits;
-    row.state = "reversed";
-    this.reversals.push(key);
+  recoverQuestion(accountId: string, runId: string, questionId: string) {
+    return recoverQuestion(this.mdeps, accountId, runId, questionId);
   }
 }
 
 class FakeDb {
-  rq: RunQuestion = { run_id: RUN.id, question_id: Q.id, status: "queued", transcript: [], pending_tool_use: null };
+  rq: RunnerRunQuestion & { claimed_at: number | null } = {
+    run_id: RUN.id, question_id: Q.id, status: "queued", transcript: [], pending_tool_use: null, usage: null, claimed_at: null,
+  };
   forecast: Forecast | null = null;
+  served: ServedDocument[] = [];
   run = RUN;
+  now = () => Date.now();
   async getRun(id: string) { return id === this.run.id ? this.run : null; }
-  async getQuestion(id: string) { return id === Q.id ? Q : null; }
+  async getQuestion(setId: string, id: string) { return setId === Q.set_id && id === Q.id ? Q : null; }
   async getRunQuestion() { return structuredClone(this.rq); }
-  async claimRunQuestion() {
-    if (this.rq.status !== "queued" && this.rq.status !== "paused_payment") return null;
+  async claimRunQuestion(_r: string, _q: string, leaseMs: number) {
+    const s = this.rq.status;
+    const stale = s === "running" && (this.rq.claimed_at === null || this.rq.claimed_at < this.now() - leaseMs);
+    if (s !== "queued" && s !== "paused_payment" && s !== "error" && !stale) return null;
     this.rq.status = "running";
+    this.rq.claimed_at = this.now();
     return structuredClone(this.rq);
   }
-  async saveRunQuestion(row: RunQuestion) { this.rq = structuredClone(row); }
+  async saveRunQuestion(row: RunnerRunQuestion) {
+    this.rq = { ...structuredClone(row), claimed_at: row.status === "running" ? this.now() : null };
+  }
   async saveForecast(f: Forecast) { this.forecast = f; }
   async getForecast() { return this.forecast; }
+  async saveServedDocuments(rows: ServedDocument[]) { this.served.push(...rows); }
 }
 
 class FakeKeenable {
   searches: string[] = [];
   fetches: string[][] = [];
   failNext = false;
-  async search(i: { query: string }) {
+  async search(i: { query: string; runId: string; questionId: string }) {
     if (this.failNext) { this.failNext = false; throw new Error("keenable down"); }
     this.searches.push(i.query);
-    return { results: [{ url: `https://news.test/${this.searches.length}`, title: i.query }], costUsd: "0.004500" };
+    const url = `https://news.test/${this.searches.length}`;
+    return {
+      results: [{ url, title: i.query }],
+      costUsd: "0.004500",
+      served: [{ run_id: i.runId, question_id: i.questionId, url, acquired_at: "2026-08-01T00:00:00Z", published_at: null, leaked: false }],
+    };
   }
   async fetch(i: { urls: string[] }) {
     this.fetches.push(i.urls);
@@ -116,7 +132,7 @@ class ScriptedModel {
 
 function setup(balance: number, script: (n: number) => Turn) {
   const db = new FakeDb();
-  const meter = new FakeMeter(balance);
+  const meter = new TestMeter(balance);
   const keenable = new FakeKeenable();
   const model = new ScriptedModel(script);
   const deps = { db, meter, keenable, model } as unknown as RunnerDeps;
@@ -191,8 +207,10 @@ describe("runner pause and resume (sections 8 and 9)", () => {
     // Simulate: turn 1 ran and settled, then the process died before the results were saved.
     const tu = { type: "tool_use", id: "tu_1", name: "web_search", input: { query: "x" } };
     db.rq.transcript = [{ role: "user", content: "start" }, { role: "assistant", content: [tu] }];
-    await meter.begin(`${RUN.id}:${Q.id}:tu_1`, RUN.id, Q.id, "search", 1);
-    await meter.settle(`${RUN.id}:${Q.id}:tu_1`, "0.004500", { results: [{ url: "https://a.test" }] });
+    await meter.call(
+      { accountId: RUN.account_id, runId: RUN.id, questionId: Q.id, toolUseId: "tu_1", kind: "search", credits: 1 },
+      async () => ({ result: { results: [{ url: "https://a.test" }] }, cost_usd: "0.004500" }),
+    );
 
     const out = await executeQuestion(deps, RUN.id, Q.id);
     expect(out.kind).toBe("forecast");
@@ -274,5 +292,173 @@ describe("modelCostUsd", () => {
     expect(modelCostUsd("claude-haiku-5-5", 1_000_000, 1_000_000)).toBe("0.600000");
     expect(modelCostUsd("claude-haiku-5-5", 3000, 300)).toBe("0.000450");
     expect(modelCostUsd("unknown", 10, 10)).toBe("0.000000");
+  });
+});
+
+// ---------------------------------------------------------------- integration review fixes
+
+const key = (id: string) => `${RUN.id}:${Q.id}:${id}`;
+const search = (id: string, query = "x news"): Turn => [{ id, name: "web_search", input: { query } }];
+const creemBalance = (m: TestMeter) => m.creem.balances.get(CREEM_ACC);
+
+describe("runner lease and recovery", () => {
+  it("reclaims a stale running row, reverses its debited call, and retries with the :r2 key", async () => {
+    const { db, meter, keenable, deps } = setup(3, () => submit("tu_f"));
+    db.rq.transcript = [{ role: "user", content: "start" }, { role: "assistant", content: [{ type: "tool_use", id: "tu_1", name: "web_search", input: { query: "x" } }] }];
+    // A request died after the debit and before the Keenable result.
+    await meter.store.reserveBalance(RUN.account_id, 1);
+    const t = await meter.creem.debit(CREEM_ACC, "1", key("tu_1"), key("tu_1"));
+    meter.store.toolCalls.set(key("tu_1"), {
+      id: key("tu_1"), run_id: RUN.id, question_id: Q.id, kind: "search", credits: 1, keenable_cost_usd: null, state: "debited", result: { creem_transaction_id: t.id },
+    });
+    db.rq.status = "running";
+    db.rq.claimed_at = Date.now();
+    expect((await executeQuestion(deps, RUN.id, Q.id)).kind).toBe("busy");
+
+    db.rq.claimed_at = Date.now() - LEASE_MS - 1;
+    const out = await executeQuestion(deps, RUN.id, Q.id);
+    expect(out.kind).toBe("forecast");
+    expect(meter.rows.get(key("tu_1"))!.state).toBe("reversed");
+    expect(meter.rows.get(`${key("tu_1")}:r2`)!.state).toBe("settled");
+    expect(keenable.searches).toEqual(["x"]);
+    expect(meter.balance).toBe(2);
+    expect(creemBalance(meter)).toBe(2);
+    expect(db.served.map((d) => d.tool_call_id)).toEqual([`${key("tu_1")}:r2`]);
+  });
+
+  it("maps a model error to queued and 503, then resumes without a second debit and keeps the token usage", async () => {
+    let thrown = false;
+    const { db, meter, model, deps } = setup(3, (n) => {
+      if (n === 1) return search("tu_1");
+      if (n === 2 && !thrown) {
+        thrown = true;
+        throw new Error("overloaded");
+      }
+      return submit("tu_f");
+    });
+    const first = await executeQuestion(deps, RUN.id, Q.id);
+    expect(first.kind).toBe("retry");
+    expect(db.rq.status).toBe("queued");
+    expect(db.rq.usage).toEqual({ input_tokens: 1000, output_tokens: 100 });
+
+    const second = await executeQuestion(deps, RUN.id, Q.id);
+    expect(second.kind).toBe("forecast");
+    if (second.kind === "forecast") expect(second.forecast.model_cost_usd).toBe(modelCostUsd(RUN.model, 2000, 200));
+    expect(meter.debits).toEqual([key("tu_1")]);
+    expect(model.calls[2].messages).toEqual(model.calls[1].messages);
+  });
+
+  it("keeps the row debited when the reverse fails, returns retry, then sweeps it and uses :r2", async () => {
+    const { db, meter, keenable, deps } = setup(3, (n) => (n === 1 ? search("tu_1") : submit("tu_f")));
+    const orig = meter.creem.reverse.bind(meter.creem);
+    let failReverse = true;
+    meter.creem.reverse = async (a: string, tx: string, k: string) => {
+      if (failReverse) {
+        failReverse = false;
+        throw new Error("creem down");
+      }
+      return orig(a, tx, k);
+    };
+    keenable.failNext = true;
+    const first = await executeQuestion(deps, RUN.id, Q.id);
+    expect(first.kind).toBe("retry");
+    expect(meter.rows.get(key("tu_1"))!.state).toBe("debited");
+    expect(db.rq.status).toBe("queued");
+    expect((db.rq.pending_tool_use as PendingToolUse).tool_use.id).toBe("tu_1");
+
+    const second = await executeQuestion(deps, RUN.id, Q.id);
+    expect(second.kind).toBe("forecast");
+    expect(meter.debits).toEqual([key("tu_1"), `${key("tu_1")}:r2`]);
+    expect(meter.balance).toBe(2);
+    expect(creemBalance(meter)).toBe(2);
+  });
+
+  it("does not count a failed and reversed Keenable call against the budget", async () => {
+    const { meter, keenable, model, deps } = setup(10, (n) => (n <= 5 ? search(`s${n}`, `q${n}`) : submit("tu_f")));
+    keenable.failNext = true;
+    const out = await executeQuestion(deps, RUN.id, Q.id);
+    expect(out.kind).toBe("forecast");
+    // s1 failed and was reversed. s2 to s5 are the 4 searches of the budget, all billed and run.
+    expect(keenable.searches).toEqual(["q2", "q3", "q4", "q5"]);
+    expect(meter.reversals).toEqual([key("s1")]);
+    expect(meter.balance).toBe(6);
+    expect(model.calls).toHaveLength(6);
+  });
+});
+
+describe("money path review fixes", () => {
+  const req: MeterRequest = { accountId: RUN.account_id, runId: RUN.id, questionId: Q.id, toolUseId: "tu_1", kind: "search", credits: 1 };
+  const ok = async () => ({ result: { results: [] }, cost_usd: "0.001000" });
+
+  it("a debit that applies and then times out is charged once after the retry", async () => {
+    const m = new TestMeter(3);
+    m.creem.failNextDebit = "applied_timeout";
+    const first = await m.call(req, ok);
+    expect(first.ok).toBe(false);
+    if (!first.ok) expect(first.status).toBe(503);
+    expect(m.balance).toBe(3);
+    expect(m.rows.size).toBe(0);
+    const second = await m.call(req, ok);
+    expect(second.ok).toBe(true);
+    expect(m.balance).toBe(2);
+    expect(creemBalance(m)).toBe(2);
+  });
+
+  it("run start recovery skips questions in flight and the refresh subtracts reserved credits", async () => {
+    const m = new TestMeter(5);
+    await m.store.reserveBalance(RUN.account_id, 2);
+    m.store.toolCalls.set(key("tu_1"), {
+      id: key("tu_1"), run_id: RUN.id, question_id: Q.id, kind: "fetch", credits: 2, keenable_cost_usd: null, state: "reserved", result: null,
+    });
+    m.store.inFlight.add(`${RUN.id}:${Q.id}`);
+    const bal = await recoverAccount(m.mdeps, RUN.account_id);
+    expect(bal).toBe(5);
+    expect(m.rows.get(key("tu_1"))!.state).toBe("reserved");
+    expect(m.balance).toBe(3);
+  });
+
+  it("treats an already reversed transaction as reversed in step 8", async () => {
+    const m = new TestMeter(3);
+    await m.store.reserveBalance(RUN.account_id, 1);
+    const t = await m.creem.debit(CREEM_ACC, "1", key("tu_1"), key("tu_1"));
+    m.store.toolCalls.set(key("tu_1"), {
+      id: key("tu_1"), run_id: RUN.id, question_id: Q.id, kind: "search", credits: 1, keenable_cost_usd: null, state: "debited", result: { creem_transaction_id: t.id },
+    });
+    await m.creem.reverse(CREEM_ACC, t.id, "rev:x");
+    m.creem.reverse = async () => {
+      throw new CreemError(400, "bad_request", "Transaction has already been reversed");
+    };
+    await recoverQuestion(m.mdeps, RUN.account_id, RUN.id, Q.id);
+    expect(m.rows.get(key("tu_1"))!.state).toBe("reversed");
+    expect(m.balance).toBe(3);
+    expect(creemBalance(m)).toBe(3);
+  });
+});
+
+describe("GET /v1/runs/{id} view", () => {
+  it("hides outcomes and the score until every question is done", () => {
+    const Q2: Question = { ...Q, id: "q_2", outcome: 0, market_prob_at_as_of: null };
+    const f = (id: string, p: number): Forecast => ({ run_id: RUN.id, question_id: id, probability: p, rationale: "", model_cost_usd: "0.000000" });
+    const data: RunData = {
+      questions: [
+        { question_id: "q_1", status: "done", transcript: [{ role: "assistant", content: [{ type: "tool_use", id: "a", name: "web_search", input: { query: "x news" } }] }] },
+        { question_id: "q_2", status: "running", transcript: [] },
+      ],
+      forecasts: [f("q_1", 0.7)],
+      served: [{ question_id: "q_1", url: "https://www.news.test/a", leaked: false }, { question_id: "q_1", url: "https://late.test/b", leaked: true }],
+      credits_spent: 2,
+      keenable_cost_usd: "0.009000",
+    };
+    const open = buildRunView(RUN, [Q, Q2], data);
+    expect(open.questions.map((q) => q.outcome)).toEqual([null, null]);
+    expect(open.score).toBeNull();
+    expect(open.questions[0]).toMatchObject({ queries: ["x news"], hosts: ["news.test", "late.test"], docs_served: 2, docs_leaked: 1, probability: 0.7 });
+
+    data.questions[1].status = "done";
+    data.forecasts.push(f("q_2", 0.2));
+    const done = buildRunView(RUN, [Q, Q2], data);
+    expect(done.questions.map((q) => q.outcome)).toEqual([1, 0]);
+    expect(done.run.status).toBe("done");
+    expect(done.score).toMatchObject({ n_all: 2, n_market: 1, docs_leaked: 1, credits_spent: 2 });
   });
 });

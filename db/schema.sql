@@ -79,3 +79,7 @@ CREATE TABLE IF NOT EXISTS replay_store (
   response jsonb NOT NULL,
   PRIMARY KEY (run_id, seq)
 );
+
+-- Runner lease and model usage (section 8). ALTER keeps databases made from the first schema working.
+ALTER TABLE run_questions ADD COLUMN IF NOT EXISTS claimed_at timestamptz;
+ALTER TABLE run_questions ADD COLUMN IF NOT EXISTS usage jsonb NOT NULL DEFAULT '{"input_tokens":0,"output_tokens":0}';

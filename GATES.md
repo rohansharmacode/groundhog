@@ -27,3 +27,4 @@ Save fixtures in fixtures/ with secrets removed.
 - Polymarket `/prices-history`: a 46 day window at fidelity 1440 returns 400 `interval is too long`. 15 days works. `interval=max&fidelity=1440` works and gave 125 daily points. Window the calls.
 - Gate rows: the Status column holds the HTTP code, or NOT RUN.
 - Keenable usage: the live API returns `usage.cost.amount_decimal` (see `fixtures/keenable-search-query-time-fallback.json`), not `usage.total.amount_decimal`. Section 9 step 6 must read `usage.cost.amount_decimal`.
+- CREEM reverse twice (checked 2026-12-03, test API, gate account): the second POST .../reverse with the same `transaction_id` returns 2xx and the same reversal transaction id. The balance changes once. A second reverse is not an error. `isAlreadyReversed` in lib/meter.ts also accepts a 4xx "already reversed", in case this changes.

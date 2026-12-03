@@ -61,6 +61,16 @@ async function main() {
     if (wh.secret) s.CREEM_WEBHOOK_SECRET = wh.secret;
     save(s);
   }
+  // Create may return no secret. Read it from GET /v1/webhooks/{id}/secret.
+  if (s.webhook_id && !s.CREEM_WEBHOOK_SECRET) {
+    const secret = await creem.webhookSecret(s.webhook_id);
+    if (secret) {
+      s.CREEM_WEBHOOK_SECRET = secret;
+      save(s);
+    } else {
+      console.error("creem:bootstrap: webhook has no secret: copy it from the CREEM dashboard");
+    }
+  }
 
   // Ids only. Not secret.
   for (const k of Object.keys(s).filter((k) => k.startsWith("CREEM_PRODUCT_"))) console.log(`${k}=${s[k]}`);

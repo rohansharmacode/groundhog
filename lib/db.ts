@@ -45,14 +45,23 @@ export interface MoneyStore {
   /** Section 9 step 2: one atomic statement. False means insufficient balance. */
   reserveBalance(accountId: string, credits: number): Promise<boolean>;
   addBalance(accountId: string, credits: number): Promise<void>;
+  /**
+   * Set balance_cached from the CREEM balance. Rows still reserved are not debited in CREEM yet,
+   * so their credits are subtracted. Never below zero.
+   */
   setBalance(accountId: string, credits: number): Promise<void>;
   getToolCall(id: string): Promise<ToolCall | null>;
   /** False when a row with this id exists. */
   insertToolCall(row: ToolCall): Promise<boolean>;
   updateToolCall(id: string, patch: { state: ToolCallState; result?: unknown; keenable_cost_usd?: string | null }): Promise<void>;
   deleteToolCall(id: string): Promise<void>;
-  /** Rows in state reserved or debited for runs of this account. */
+  /**
+   * Rows in state reserved or debited for runs of this account.
+   * Skips rows of questions still in flight: status running with claimed_at inside the lease.
+   */
   listOpenToolCalls(accountId: string): Promise<ToolCall[]>;
+  /** Rows in state reserved or debited of one question, in flight or not. */
+  listOpenToolCallsOfQuestion(runId: string, questionId: string): Promise<ToolCall[]>;
   setQuestionStatus(runId: string, questionId: string, status: RunQuestionStatus): Promise<void>;
   isEventProcessed(eventId: string): Promise<boolean>;
   upsertEvent(eventId: string, orderId: string | null): Promise<void>;
@@ -61,6 +70,9 @@ export interface MoneyStore {
   claimGrant(orderId: string, credits: number): Promise<{ granted_at: string | null }>;
   markGranted(orderId: string): Promise<void>;
 }
+
+/** Same value as LEASE_MS in lib/runner.ts. */
+const LEASE_MS = 5 * 60 * 1000;
 
 const TOOL_CALL_COLS = "id, run_id, question_id, kind, credits, keenable_cost_usd::text AS keenable_cost_usd, state, result";
 
@@ -81,7 +93,13 @@ export const pgStore: MoneyStore = {
     await query("UPDATE accounts SET balance_cached = balance_cached + $2 WHERE id = $1", [id, n]);
   },
   async setBalance(id, n) {
-    await query("UPDATE accounts SET balance_cached = $2 WHERE id = $1", [id, n]);
+    await query(
+      `UPDATE accounts SET balance_cached = GREATEST(0, $2 - COALESCE((
+         SELECT SUM(t.credits) FROM tool_calls t JOIN runs r ON r.id = t.run_id
+         WHERE r.account_id = $1 AND t.state = 'reserved'), 0))
+       WHERE id = $1`,
+      [id, n],
+    );
   },
   async getToolCall(id) {
     const r = await query<ToolCall>(`SELECT ${TOOL_CALL_COLS} FROM tool_calls WHERE id = $1`, [id]);
@@ -115,8 +133,17 @@ export const pgStore: MoneyStore = {
     const r = await query<ToolCall>(
       `SELECT t.id, t.run_id, t.question_id, t.kind, t.credits, t.keenable_cost_usd::text AS keenable_cost_usd, t.state, t.result
        FROM tool_calls t JOIN runs r ON r.id = t.run_id
-       WHERE r.account_id = $1 AND t.state IN ('reserved', 'debited')`,
-      [accountId],
+       LEFT JOIN run_questions q ON q.run_id = t.run_id AND q.question_id = t.question_id
+       WHERE r.account_id = $1 AND t.state IN ('reserved', 'debited')
+         AND NOT (q.status = 'running' AND q.claimed_at IS NOT NULL AND q.claimed_at > now() - $2::int * interval '1 millisecond')`,
+      [accountId, LEASE_MS],
+    );
+    return r.rows;
+  },
+  async listOpenToolCallsOfQuestion(runId, questionId) {
+    const r = await query<ToolCall>(
+      `SELECT ${TOOL_CALL_COLS} FROM tool_calls WHERE run_id = $1 AND question_id = $2 AND state IN ('reserved', 'debited')`,
+      [runId, questionId],
     );
     return r.rows;
   },

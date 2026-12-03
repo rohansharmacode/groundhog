@@ -1,4 +1,5 @@
 import type Anthropic from "@anthropic-ai/sdk";
+import type { BillableCall, MeterOutcome, MeterRequest } from "./meter";
 import type {
   Decimal,
   Forecast,
@@ -7,6 +8,7 @@ import type {
   Run,
   RunMode,
   RunQuestion,
+  ServedDocument,
   ToolCallKind,
 } from "./types";
 
@@ -18,40 +20,46 @@ import type {
 
 // ---------------------------------------------------------------- ports
 
+/** Model token usage so far. Stored in run_questions.usage, so model_cost_usd survives pause and resume. */
+export interface TokenUsage {
+  input_tokens: number;
+  output_tokens: number;
+}
+
+/** run_questions row as the runner sees it. usage is an extra column (db/schema.sql). */
+export type RunnerRunQuestion = RunQuestion & { usage?: TokenUsage | null };
+
+/** A question row in 'running' with no save for this long is stale. Every save renews the lease. */
+export const LEASE_MS = 5 * 60 * 1000;
+
 /** Database port (section 7 tables the runner reads and writes). */
 export interface RunnerDb {
   getRun(runId: string): Promise<Run | null>;
-  getQuestion(questionId: string): Promise<Question | null>;
-  getRunQuestion(runId: string, questionId: string): Promise<RunQuestion | null>;
+  getQuestion(setId: string, questionId: string): Promise<Question | null>;
+  getRunQuestion(runId: string, questionId: string): Promise<RunnerRunQuestion | null>;
   /**
-   * Atomic: set status to 'running' only if it is 'queued' or 'paused_payment'.
+   * Atomic: set status to 'running' and claimed_at to now only if the status is 'queued',
+   * 'paused_payment' or 'error', or it is 'running' with claimed_at older than leaseMs (a crashed request).
    * Returns the row after the change, or null when no row changed.
    */
-  claimRunQuestion(runId: string, questionId: string): Promise<RunQuestion | null>;
-  /** Write status, transcript and pending_tool_use of one row. */
-  saveRunQuestion(row: RunQuestion): Promise<void>;
+  claimRunQuestion(runId: string, questionId: string, leaseMs: number): Promise<RunnerRunQuestion | null>;
+  /** Write status, transcript, pending_tool_use and usage. Status 'running' renews claimed_at. */
+  saveRunQuestion(row: RunnerRunQuestion): Promise<void>;
   saveForecast(forecast: Forecast): Promise<void>;
   getForecast(runId: string, questionId: string): Promise<Forecast | null>;
+  /** Section 12 leak audit rows of one settled tool call. */
+  saveServedDocuments(rows: ServedDocument[]): Promise<void>;
 }
 
-/** Result of meter.begin (section 9 steps 1 to 4, and step 7). */
-export type MeterBegin =
-  | { status: "debited" }
-  | { status: "settled"; result: unknown }
-  | { status: "payment_required"; body: PaymentRequired };
-
-/** Meter port (section 9). Integer credits only. */
+/** Meter port (section 9). The real adapter is meteredCall in lib/meter.ts. Integer credits only. */
 export interface RunnerMeter {
+  /** Steps 1 to 7 for one billable call. A reversed attempt moves on to key:r2 ... key:r5. */
+  call<T>(req: MeterRequest, fn: BillableCall<T>): Promise<MeterOutcome<T>>;
   /**
-   * Steps 2 to 4: reserve n credits and debit CREEM with the key.
-   * A key that is already settled returns the stored result and bills nothing (step 7).
-   * Throws RetryableBillingError when the debit fails or times out (the 503 case).
+   * Step 8 for one question: add back rows left reserved, reverse rows left debited.
+   * The runner calls it only while it holds the question lease. Throws when a reverse fails.
    */
-  begin(key: string, runId: string, questionId: string, kind: ToolCallKind, credits: number): Promise<MeterBegin>;
-  /** Step 6. */
-  settle(key: string, keenableCostUsd: Decimal, result: unknown): Promise<void>;
-  /** Step 5: reverse in CREEM, add the credits back, mark reversed. */
-  reverse(key: string): Promise<void>;
+  recoverQuestion(accountId: string, runId: string, questionId: string): Promise<void>;
 }
 
 /** One page from a fetch. not_captured is true when Time Machine has no copy at as_of. */
@@ -66,9 +74,13 @@ export const SEARCH_SNIPPET_MAX_LENGTH = 1000;
 export const FETCH_MAX_CHARS = 8000;
 export const CONTROL_FETCH_MAX_AGE_HOURS = 24;
 
+/** Served documents of one call, without tool_call_id. The runner adds the settled key. */
+export type ServedRow = Omit<ServedDocument, "tool_call_id">;
+
 /**
  * Keenable port. mode "frozen" uses Time Machine at asOf. mode "live" is the control run:
  * /v1/search with mode "pro" and the blocked hosts, /v1/fetch with max_age_hours 24.
+ * The adapter applies the leak audit: results are what the model may see.
  * Throws when Keenable fails as a whole.
  */
 export interface RunnerKeenable {
@@ -81,7 +93,7 @@ export interface RunnerKeenable {
     query: string;
     maxResults: number;
     snippetMaxLength: number;
-  }): Promise<{ results: unknown[]; costUsd: Decimal }>;
+  }): Promise<{ results: unknown[]; costUsd: Decimal | null; served?: ServedRow[] }>;
   fetch(input: {
     runId: string;
     questionId: string;
@@ -91,7 +103,7 @@ export interface RunnerKeenable {
     urls: string[];
     maxChars: number;
     maxAgeHours: number;
-  }): Promise<{ pages: FetchedPage[]; costUsd: Decimal }>;
+  }): Promise<{ pages: FetchedPage[]; costUsd: Decimal | null; served?: ServedRow[] }>;
 }
 
 /** Model port. The real adapter is lib/anthropic-model.ts. */
@@ -104,14 +116,8 @@ export interface RunnerDeps {
   meter: RunnerMeter;
   keenable: RunnerKeenable;
   model: RunnerModel;
-}
-
-/** Thrown by the meter when the CREEM debit fails or times out. The route returns 503. */
-export class RetryableBillingError extends Error {
-  constructor(message = "billing temporarily unavailable") {
-    super(message);
-    this.name = "RetryableBillingError";
-  }
+  /** Replay writer for model turns (section 8). Must not throw. */
+  recordModel?: (runId: string, request: unknown, response: unknown) => Promise<void>;
 }
 
 // ---------------------------------------------------------------- outcome
@@ -137,6 +143,8 @@ export const BUDGET = { searches: 4, pages: 4, turns: 6 } as const;
 export const DEFAULT_MAX_RESULTS = 5;
 const MAX_TOKENS = 4096;
 const REJECTED = "[rejected] ";
+/** Prefix of a tool result for a call that failed and was reversed. It does not use budget. */
+const NOT_BILLED = "[not billed] ";
 const FORCE_TEXT = "The research budget is spent. Call submit_forecast now.";
 
 export const TOOLS: Anthropic.Tool[] = [
@@ -275,7 +283,7 @@ export function budgetUsed(messages: Msg[], extra: Anthropic.ToolResultBlockPara
 }
 
 function isRejected(r: Anthropic.ToolResultBlockParam): boolean {
-  return r.is_error === true && typeof r.content === "string" && r.content.startsWith(REJECTED);
+  return r.is_error === true && typeof r.content === "string" && (r.content.startsWith(REJECTED) || r.content.startsWith(NOT_BILLED));
 }
 
 function urlsOf(input: unknown): string[] {
@@ -315,7 +323,8 @@ async function runTool(
   const input = (tu.input ?? {}) as Record<string, unknown>;
   let kind: ToolCallKind;
   let credits: number;
-  let call: () => Promise<{ raw: unknown; costUsd: Decimal }>;
+  let call: () => Promise<{ raw: unknown; costUsd: Decimal | null; served?: ServedRow[] }>;
+  let served: ServedRow[] | undefined;
   const key = idempotencyKey(run.id, questionId, tu.id);
 
   if (tu.name === "web_search") {
@@ -332,7 +341,7 @@ async function runTool(
         runId: run.id, questionId, toolCallId: key, mode: run.mode, asOf: run.as_of,
         query, maxResults, snippetMaxLength: SEARCH_SNIPPET_MAX_LENGTH,
       });
-      return { raw: { results: r.results }, costUsd: r.costUsd };
+      return { raw: { results: r.results }, costUsd: r.costUsd, served: r.served };
     };
   } else if (tu.name === "read_pages") {
     const urls = urlsOf(input);
@@ -347,33 +356,40 @@ async function runTool(
         runId: run.id, questionId, toolCallId: key, mode: run.mode, asOf: run.as_of,
         urls, maxChars: FETCH_MAX_CHARS, maxAgeHours: CONTROL_FETCH_MAX_AGE_HOURS,
       });
-      return { raw: { pages: r.pages }, costUsd: r.costUsd };
+      return { raw: { pages: r.pages }, costUsd: r.costUsd, served: r.served };
     };
   } else {
     return { kind: "result", block: rejected(tu.id, `Unknown tool ${tu.name}.`) };
   }
 
-  let begun: MeterBegin;
-  try {
-    begun = await deps.meter.begin(key, run.id, questionId, kind, credits);
-  } catch (e) {
-    if (e instanceof RetryableBillingError) return { kind: "retry", message: e.message };
-    throw e;
+  const out = await deps.meter.call(
+    { accountId: run.account_id, runId: run.id, questionId, toolUseId: tu.id, kind, credits },
+    async () => {
+      const r = await call();
+      served = r.served;
+      return { result: r.raw, cost_usd: r.costUsd };
+    },
+  );
+  if (out.ok) {
+    if (!out.replayed && served && served.length > 0) {
+      try {
+        await deps.db.saveServedDocuments(served.map((d) => ({ ...d, tool_call_id: out.tool_call_id })));
+      } catch (e) {
+        console.error(`served_documents write failed (${out.tool_call_id}):`, e instanceof Error ? e.message : "error");
+      }
+    }
+    return { kind: "result", block: { type: "tool_result", tool_use_id: tu.id, content: formatResult(kind, out.result) } };
   }
-  if (begun.status === "payment_required") return { kind: "payment_required", body: begun.body };
-  if (begun.status === "settled") {
-    return { kind: "result", block: { type: "tool_result", tool_use_id: tu.id, content: formatResult(kind, begun.result) } };
+  if (out.status === 402) return { kind: "payment_required", body: out.body };
+  // Keenable failed and the debit is reversed, or every retry key is used: tell the model. No budget used.
+  if (out.body.code === "upstream_failed" || out.body.code === "too_many_attempts") {
+    return {
+      kind: "result",
+      block: { type: "tool_result", tool_use_id: tu.id, is_error: true, content: NOT_BILLED + "The tool failed. You were not charged." },
+    };
   }
-
-  let out: { raw: unknown; costUsd: Decimal };
-  try {
-    out = await call();
-  } catch {
-    await deps.meter.reverse(key);
-    return { kind: "result", block: { type: "tool_result", tool_use_id: tu.id, is_error: true, content: "The tool failed. You were not charged." } };
-  }
-  await deps.meter.settle(key, out.costUsd, out.raw);
-  return { kind: "result", block: { type: "tool_result", tool_use_id: tu.id, content: formatResult(kind, out.raw) } };
+  // Debit failed, reverse pending (step 8 sweeps it), or the key is in flight: retry the same tool_use later.
+  return { kind: "retry", message: out.body.code };
 }
 
 // ---------------------------------------------------------------- loop
@@ -382,26 +398,32 @@ async function runTool(
 export async function executeQuestion(deps: RunnerDeps, runId: string, questionId: string): Promise<RunOutcome> {
   const { db } = deps;
   const run = await db.getRun(runId);
-  const question = await db.getQuestion(questionId);
+  if (!run) return { kind: "not_found" };
+  const question = await db.getQuestion(run.set_id, questionId);
   const existing = await db.getRunQuestion(runId, questionId);
-  if (!run || !question || !existing || question.id !== questionId) return { kind: "not_found" };
+  if (!question || !existing || question.id !== questionId) return { kind: "not_found" };
   if (existing.status === "done") {
     const f = await db.getForecast(runId, questionId);
     return f ? { kind: "forecast", forecast: f } : { kind: "error", message: "done without forecast" };
   }
-  const row = await db.claimRunQuestion(runId, questionId);
+  const row = await db.claimRunQuestion(runId, questionId, LEASE_MS);
   if (!row) return { kind: "busy" };
 
   const messages: Msg[] = row.transcript.length
     ? (structuredClone(row.transcript) as Msg[])
     : [{ role: "user", content: "Research the question in the system prompt, then call submit_forecast." }];
+  /** The tool call in flight and the results before it in the same turn. Saved on every stop. */
   let pending = (row.pending_tool_use as PendingToolUse | null) ?? null;
+  const usage: TokenUsage = { input_tokens: row.usage?.input_tokens ?? 0, output_tokens: row.usage?.output_tokens ?? 0 };
   const opts = modelOptions(run.model);
 
   const save = (status: RunQuestion["status"], p: PendingToolUse | null) =>
-    db.saveRunQuestion({ run_id: runId, question_id: questionId, status, transcript: messages, pending_tool_use: p });
+    db.saveRunQuestion({ run_id: runId, question_id: questionId, status, transcript: messages, pending_tool_use: p, usage });
 
   try {
+    // Section 9 step 8 for this question: rows left by a crash or by a failed reverse.
+    await deps.meter.recoverQuestion(run.account_id, runId, questionId);
+
     for (;;) {
       const last = messages[messages.length - 1];
 
@@ -409,27 +431,28 @@ export async function executeQuestion(deps: RunnerDeps, runId: string, questionI
       if (last.role === "assistant" && toolUses(last).length > 0) {
         const uses = toolUses(last);
         const submit = uses.find((u) => u.name === "submit_forecast");
-        if (submit) return await finish(deps, run, questionId, messages, submit);
+        if (submit) return await finish(deps, run, questionId, messages, submit, usage);
 
         const startIdx = pending ? uses.findIndex((u) => u.id === pending!.tool_use.id) : 0;
         const results: Anthropic.ToolResultBlockParam[] = pending && startIdx >= 0 ? [...pending.prior_results] : [];
         for (let i = Math.max(0, startIdx); i < uses.length; i++) {
+          pending = { tool_use: uses[i], prior_results: [...results] };
           const used = budgetUsed(messages, results);
           const step = await runTool(deps, run, questionId, uses[i], used);
           if (step.kind === "payment_required") {
-            await save("paused_payment", { tool_use: uses[i], prior_results: results });
+            await save("paused_payment", pending);
             return { kind: "payment_required", body: step.body };
           }
           if (step.kind === "retry") {
-            await save("queued", { tool_use: uses[i], prior_results: results });
+            await save("queued", pending);
             return { kind: "retry", message: step.message };
           }
           results.push(step.block);
         }
-        pending = null;
         const content: Array<Anthropic.ToolResultBlockParam | Anthropic.TextBlockParam> = [...results];
         if (mustForce(messages, results)) content.push({ type: "text", text: FORCE_TEXT });
         messages.push({ role: "user", content });
+        pending = null;
         await save("running", null);
         continue;
       }
@@ -458,13 +481,21 @@ export async function executeQuestion(deps: RunnerDeps, runId: string, questionI
       if (force && !opts.forcedToolChoice) appendForceText(messages);
 
       const resp = await deps.model.createMessage(params);
+      if (deps.recordModel) await deps.recordModel(runId, params, resp);
       messages.push({ role: "assistant", content: resp.content as unknown as Anthropic.ContentBlockParam[] });
-      addUsage(messages, resp);
+      usage.input_tokens += resp.usage?.input_tokens ?? 0;
+      usage.output_tokens += resp.usage?.output_tokens ?? 0;
       await save("running", null);
     }
   } catch (e) {
-    await save("error", pending);
-    return { kind: "error", message: e instanceof Error ? e.message : "runner failed" };
+    // Model or transient failure: back to queued with the call in flight, so that a retry resumes here.
+    const message = e instanceof Error ? e.message : "runner failed";
+    try {
+      await save("queued", pending);
+    } catch {
+      // The lease expires and a later execute reclaims the row.
+    }
+    return { kind: "retry", message };
   }
 }
 
@@ -487,34 +518,25 @@ function appendForceText(messages: Msg[]): void {
   if (!has) last.content.push({ type: "text", text: FORCE_TEXT });
 }
 
-/** Token usage is kept beside the transcript, keyed by message index, for the forecast cost. */
-const usageByTranscript = new WeakMap<Msg[], { input: number; output: number }>();
-function addUsage(messages: Msg[], resp: Anthropic.Message): void {
-  const u = usageByTranscript.get(messages) ?? { input: 0, output: 0 };
-  u.input += resp.usage?.input_tokens ?? 0;
-  u.output += resp.usage?.output_tokens ?? 0;
-  usageByTranscript.set(messages, u);
-}
-
 async function finish(
   deps: RunnerDeps,
   run: Run,
   questionId: string,
   messages: Msg[],
   submit: Anthropic.ToolUseBlock,
+  usage: TokenUsage,
 ): Promise<RunOutcome> {
   const input = (submit.input ?? {}) as { probability?: unknown; rationale?: unknown };
   const p = typeof input.probability === "number" && Number.isFinite(input.probability) ? input.probability : 0.5;
   const probability = Math.min(0.99, Math.max(0.01, p));
-  const u = usageByTranscript.get(messages) ?? { input: 0, output: 0 };
   const forecast: Forecast = {
     run_id: run.id,
     question_id: questionId,
     probability,
     rationale: typeof input.rationale === "string" ? input.rationale : "",
-    model_cost_usd: modelCostUsd(run.model, u.input, u.output),
+    model_cost_usd: modelCostUsd(run.model, usage.input_tokens, usage.output_tokens),
   };
   await deps.db.saveForecast(forecast);
-  await deps.db.saveRunQuestion({ run_id: run.id, question_id: questionId, status: "done", transcript: messages, pending_tool_use: null });
+  await deps.db.saveRunQuestion({ run_id: run.id, question_id: questionId, status: "done", transcript: messages, pending_tool_use: null, usage });
   return { kind: "forecast", forecast };
 }

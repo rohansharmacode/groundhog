@@ -1,8 +1,12 @@
-.env*
+
 !.env.example
-node_modules
-.next
-.creem
 *.log
+*.tsbuildinfo
 .DS_Store
+.claude/worktrees
 .claude/worktrees/
+.creem
+.env*
+.next
+next-env.d.ts
+node_modules

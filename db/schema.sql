@@ -1,0 +1,81 @@
+-- Section 7 of docs/CONTEXT.md. Postgres.
+CREATE TABLE IF NOT EXISTS accounts (
+  id text PRIMARY KEY,
+  creem_customer_id text,
+  creem_credit_account_id text,
+  balance_cached integer NOT NULL DEFAULT 0,
+  api_key_hash text NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS runs (
+  id text PRIMARY KEY,
+  account_id text NOT NULL REFERENCES accounts(id),
+  set_id text NOT NULL,
+  as_of timestamptz NOT NULL,
+  mode text NOT NULL CHECK (mode IN ('frozen', 'live')),
+  model text NOT NULL,
+  status text NOT NULL DEFAULT 'created',
+  contaminated boolean NOT NULL DEFAULT false
+);
+
+CREATE TABLE IF NOT EXISTS run_questions (
+  run_id text NOT NULL REFERENCES runs(id),
+  question_id text NOT NULL,
+  status text NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'running', 'paused_payment', 'done', 'error')),
+  transcript jsonb NOT NULL DEFAULT '[]',
+  pending_tool_use jsonb,
+  PRIMARY KEY (run_id, question_id)
+);
+
+CREATE TABLE IF NOT EXISTS tool_calls (
+  id text PRIMARY KEY, -- idempotency key
+  run_id text NOT NULL REFERENCES runs(id),
+  question_id text NOT NULL,
+  kind text NOT NULL CHECK (kind IN ('search', 'fetch')),
+  credits integer NOT NULL,
+  keenable_cost_usd numeric(12, 6),
+  state text NOT NULL CHECK (state IN ('reserved', 'debited', 'settled', 'reversed')),
+  result jsonb
+);
+
+CREATE TABLE IF NOT EXISTS served_documents (
+  run_id text NOT NULL REFERENCES runs(id),
+  question_id text NOT NULL,
+  tool_call_id text NOT NULL REFERENCES tool_calls(id),
+  url text NOT NULL,
+  acquired_at timestamptz NOT NULL,
+  published_at timestamptz,
+  leaked boolean NOT NULL DEFAULT false
+);
+
+CREATE TABLE IF NOT EXISTS forecasts (
+  run_id text NOT NULL REFERENCES runs(id),
+  question_id text NOT NULL,
+  probability double precision NOT NULL CHECK (probability >= 0 AND probability <= 1),
+  rationale text NOT NULL DEFAULT '',
+  model_cost_usd numeric(12, 6) NOT NULL DEFAULT 0,
+  PRIMARY KEY (run_id, question_id)
+);
+
+CREATE TABLE IF NOT EXISTS webhook_events (
+  event_id text NOT NULL,
+  order_id text,
+  processed_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT webhook_events_event_id_key UNIQUE (event_id)
+);
+
+CREATE TABLE IF NOT EXISTS credit_grants (
+  order_id text NOT NULL,
+  credits integer NOT NULL,
+  granted_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT credit_grants_order_id_key UNIQUE (order_id)
+);
+
+CREATE TABLE IF NOT EXISTS replay_store (
+  run_id text NOT NULL REFERENCES runs(id),
+  seq integer NOT NULL,
+  source text NOT NULL CHECK (source IN ('keenable', 'model')),
+  request jsonb,
+  response jsonb NOT NULL,
+  PRIMARY KEY (run_id, seq)
+);

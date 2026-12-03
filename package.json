@@ -1,0 +1,26 @@
+{
+  "name": "groundhog",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "test": "vitest run --passWithNoTests",
+    "creem:bootstrap": "node scripts/not-built.mjs creem:bootstrap",
+    "questions:import": "node scripts/not-built.mjs questions:import",
+    "demo:preflight": "node scripts/not-built.mjs demo:preflight"
+  },
+  "dependencies": {
+    "next": "^15.1.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "typescript": "^5.6.0",
+    "vitest": "^2.1.0"
+  }
+}

@@ -13,7 +13,7 @@ type Filter = "all" | "active" | "done" | "leaked" | "disagree";
 const ORDER: Record<QuestionView["status"], number> = { running: 0, paused_payment: 1, error: 2, queued: 3, done: 4 };
 
 /** Per question eval table. Sort by header, filter by chip or text, click a row to inspect it. */
-export function QuestionTable({ qs, focus, onFocus, query = "" }: { qs: QuestionView[]; focus?: string | null; onFocus?: (id: string | null) => void; query?: string }) {
+export function QuestionTable({ qs, focus, onFocus, query = "", noSearches = false }: { qs: QuestionView[]; focus?: string | null; onFocus?: (id: string | null) => void; query?: string; /** Public reports carry no queries, so the column would read 0. */ noSearches?: boolean }) {
   const [openLocal, setOpenLocal] = useState<string | null>(null);
   const open = focus !== undefined ? focus : openLocal;
   const setOpen = onFocus ?? setOpenLocal;
@@ -92,7 +92,7 @@ export function QuestionTable({ qs, focus, onFocus, query = "" }: { qs: Question
         <thead>
           <tr>
             {th("idx", "#")}<th>Question</th>{th("status", "Status")}
-            {th("calls", "Searches", "r")}{th("docs", "Pages", "r")}{th("p", "Forecast vs market")}{th("delta", "Gap", "r")}<th className="r">Outcome</th>{th("brier", "Brier", "r")}
+            {!noSearches && th("calls", "Searches", "r")}{th("docs", "Pages", "r")}{th("p", "Forecast vs market")}{th("delta", "Gap", "r")}<th className="r">Outcome</th>{th("brier", "Brier", "r")}
           </tr>
         </thead>
         <tbody>
@@ -108,7 +108,7 @@ export function QuestionTable({ qs, focus, onFocus, query = "" }: { qs: Question
                   <td className="qid">{String(i + 1).padStart(2, "0")}</td>
                   <td className="qtext" title={q.text}>{q.text}</td>
                   <td><span className={`stat st-${q.status}`}><Glyph kind={q.status} />{STATUS[q.status]}</span></td>
-                  <td className="r num">{q.queries.length || <span className="dim">0</span>}</td>
+                  {!noSearches && <td className="r num">{q.queries.length || <span className="dim">0</span>}</td>}
                   <td className="r num">{q.docs_served}{q.docs_leaked > 0 && <span className="lk"> +{q.docs_leaked}</span>}</td>
                   <td>
                     <div className="pbar">

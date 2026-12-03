@@ -22,10 +22,13 @@ import { CreditLedger, RunHistory } from "./components/Ledger";
 import { Shortcuts } from "./components/Shortcuts";
 import { gate, historyEntry, ledger, toCsv, upsertHistory, type HistoryEntry } from "./lib/derive";
 import { Num } from "./lib/useTween";
+import { Pick, SiteNav } from "./components/SiteNav";
+import { errText, MODELS, modelLabel, pub } from "./lib/public";
+import { useSets } from "./lib/useSets";
 import "./globals.css";
 
-const SET_ID = MOCK ? MOCK_SET.id : (process.env.NEXT_PUBLIC_SET_ID ?? "2026-09-01-mixed");
-const MODEL = process.env.NEXT_PUBLIC_MODEL ?? "claude-haiku-5-5";
+const MODEL0 = process.env.NEXT_PUBLIC_MODEL ?? "claude-haiku-5-5";
+const MODEL_KEY = "groundhog.model";
 const REPLAY_IDS: Record<RunMode, string> = MOCK
   ? { frozen: "replay_frozen", live: "replay_live" }
   : {
@@ -34,6 +37,13 @@ const REPLAY_IDS: Record<RunMode, string> = MOCK
     };
 
 export default function Home() {
+  const sets = useSets();
+  // Mock runs always use the demo set, so the picker shows only that set in mock mode.
+  const SET_ID = MOCK ? MOCK_SET.id : sets.set;
+  const setOptions: [string, string][] = MOCK ? [[MOCK_SET.id, MOCK_SET.label ?? MOCK_SET.id]] : sets.options;
+  const [MODEL, setModelState] = useState<string>(MODEL0);
+  useEffect(() => { const m = localStorage.getItem(MODEL_KEY); if (m && (MODELS as readonly string[]).includes(m)) setModelState(m); }, []);
+  const setModel = (m: string) => { setModelState(m); try { localStorage.setItem(MODEL_KEY, m); } catch { /* private mode */ } };
   const [balance, setBalance] = useState<string>("0");
   const [mode, setMode] = useState<RunMode>("frozen");
   const [tab, setTab] = useState<RunMode>("frozen");
@@ -474,6 +484,30 @@ export default function Home() {
       act: { label: "Open comparison", run: goCompare },
     };
   };
+  const [sharing, setSharing] = useState(false);
+  const canShare = !!cur && !busy && cur.run.status === "done" && cur.run.model !== STUB_MODEL_ID;
+  async function share() {
+    if (!cur) return;
+    setSharing(true);
+    try {
+      const r = await pub.share(cur.run.id);
+      const url = `${window.location.origin}/r/${r.share_id}`;
+      push("info", `shared ${cur.run.id} as ${r.share_id}`);
+      let copied = false;
+      try { await navigator.clipboard.writeText(url); copied = true; } catch { /* clipboard blocked */ }
+      toast("info", copied ? "Link copied" : "Run shared", url);
+    } catch (e) {
+      toast("err", "Could not share the run", errText(e));
+    } finally { setSharing(false); }
+  }
+  /** A new set has a new cutoff, so runs of the old set no longer compare. */
+  function pickSet(s: string) {
+    if (s === SET_ID) return;
+    sets.choose(s);
+    prevViews.current = { frozen: null, live: null };
+    setViews({ frozen: null, live: null });
+    push("info", `set ${s}`);
+  }
   const resumeCur = () => { if (cur) void runRef.current({ id: cur.run.id, mode: cur.run.mode }); };
   const stopped = !busy && !!cur && !cur.replay && cur.run.status !== "done" && cur.run.status !== "error";
   const next: Next = paused && pay
@@ -498,11 +532,12 @@ export default function Home() {
 
   return (
     <div className={`app ${active ? "is-live" : ""} ${paused ? "is-paused" : ""}`}>
+      <SiteNav here="/" />
 
       <header className="bar">
         <div className="mark">Groundhog</div>
-        <span className="tag plain" title="Question set">{SET_ID}</span>
-        <span className="kv dim" title="Model">{cur?.run.model ?? MODEL}</span>
+        <Pick label="Set" value={SET_ID} options={setOptions} onChange={pickSet} disabled={busy} title="Question set. Each set has its own cutoff date." />
+        <Pick label="Model" value={MODEL} options={MODELS.map((m) => [m, modelLabel(m)] as [string, string])} onChange={setModel} disabled={busy} title="Model for the next run" />
         <span className="spacer" />
         <div className="seg" role="tablist">
           <button className={mode === "frozen" ? "on" : ""} onClick={() => pickMode("frozen")} title="Every search and page read is served as of the cutoff (f)">Frozen web</button>
@@ -539,7 +574,8 @@ export default function Home() {
           <div className="card hero-wall"><Wall qs={qs} mode={tab} asOf={asOf} /></div>
           <div className="card run-card">
             <div className="run-h">
-              <p className="card-t">{tab === "frozen" ? "Frozen run" : "Live run"} {cur && <span className="num dim">{cur.run.id}</span>}</p>
+              <p className="card-t">{tab === "frozen" ? "Frozen run" : "Live run"} {cur && <span className="num dim">{cur.run.id}</span>} {cur && <span className="dim run-model">{modelLabel(cur.run.model)}</span>}</p>
+              {canShare && <button className="btn sm share" onClick={() => void share()} disabled={sharing} title="Make this run public and copy its link">{sharing ? "Sharing…" : "Share"}</button>}
               <span className={`stat ${paused ? "warn" : runStatus === "running" ? "accent" : runStatus === "done" ? "good" : "dim"}`}>
                 <Glyph kind={paused ? "paused_payment" : runStatus === "running" ? "running" : runStatus === "done" ? "done" : "queued"} />
                 {paused ? "Paused for payment" : runStatus === "running" ? "Running" : runStatus === "done" ? "Finished" : "No run yet"}

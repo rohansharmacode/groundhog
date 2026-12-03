@@ -2,7 +2,7 @@
 import { readdir } from "node:fs/promises";
 import path from "node:path";
 import { accountFromRequest } from "./auth";
-import { pgStore, query, tx } from "./db";
+import { pgStore, query } from "./db";
 import { createRunFromSet } from "./run-create";
 import type { RollingDeps, RunProgress } from "./rolling";
 import { getRunRow, questionSet } from "./runner-db";
@@ -14,13 +14,11 @@ export const pgRollingDeps: RollingDeps = {
   async createRun(accountId, setId, model) {
     return (await createRunFromSet(accountId, setId, "frozen", model)).run;
   },
-  async saveGroup(g) {
-    await tx(async (c) => {
-      await c.query("INSERT INTO rolling_groups (id, account_id, model, created_at) VALUES ($1, $2, $3, $4)", [g.id, g.account_id, g.model, g.created_at]);
-      for (const [i, r] of g.runs.entries()) {
-        await c.query("INSERT INTO rolling_runs (rolling_id, run_id, set_id, position) VALUES ($1, $2, $3, $4)", [g.id, r.run_id, r.set_id, i]);
-      }
-    });
+  async createGroup(g) {
+    await query("INSERT INTO rolling_groups (id, account_id, model, created_at) VALUES ($1, $2, $3, $4)", [g.id, g.account_id, g.model, g.created_at]);
+  },
+  async addRun(rollingId, runId, setId, position) {
+    await query("INSERT INTO rolling_runs (rolling_id, run_id, set_id, position) VALUES ($1, $2, $3, $4)", [rollingId, runId, setId, position]);
   },
   async getGroup(id) {
     const g = await query<{ id: string; account_id: string; model: string; created_at: string }>(

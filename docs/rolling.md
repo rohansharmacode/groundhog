@@ -13,6 +13,7 @@ Owner only (Bearer API key). Body:
 - `sets`: 1 to 10 distinct set ids. `model`: from the allow-list (default as for POST /v1/runs).
 - `as_of` in the body gives 400 `as_of_not_allowed`. The server takes it from each set.
 - The server checks all sets first. A bad set creates no run.
+- It inserts the group row first, then creates one frozen run per set, attaching each run as it is made. A failure midway leaves a group that lists the runs made so far, never an orphan run.
 - It creates one frozen run per set with `createRunFromSet`. Each run is billed as a normal run.
 
 Response 201: `{"rolling_id": "roll_<uuid>", "run_ids": ["run_...", ...]}`. `run_ids` has the order of `sets`.
@@ -25,7 +26,7 @@ Owner only. Another account, or an unknown id, gives 404.
 
     {
       "rolling_id": "roll_...", "model": "...",
-      "n_cutoffs": 3, "n_cutoffs_done": 2, "complete": false, "contaminated": false,
+      "n_cutoffs": 3, "n_cutoffs_done": 2, "mean_excludes": 0, "complete": false, "contaminated": false,
       "cutoffs": [
         {"set_id": "...", "run_id": "...", "as_of": "...", "status": "done",
          "n_done": 20, "n_total": 20, "contaminated": false,
@@ -38,7 +39,7 @@ Owner only. Another account, or an unknown id, gives 404.
 Rules:
 - A cutoff is `done` only when every question of its run is done. A `pending` cutoff has null scores. No partial score is shown.
 - `mean` is the plain mean over `done` cutoffs only. It is null when no cutoff is done. Read `n_cutoffs_done` and `complete` before you use it as final.
-- `contaminated` per cutoff is the run flag (model cutoff after `as_of`). The top flag is true when any cutoff is contaminated. Contaminated cutoffs stay in the mean. Filter them if you need a clean score.
+- `contaminated` per cutoff is the run flag (model cutoff after `as_of`). The top flag is true when any cutoff is contaminated. Contaminated cutoffs stay listed and flagged but are left out of `mean`. `mean_excludes` is the count of done cutoffs left out.
 - `brier_market` is the market Brier on the questions that have a market price. `brier_agent_market_subset` is the agent Brier on the same questions.
 
 ## GET /v1/sets

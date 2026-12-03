@@ -31,7 +31,8 @@ function fake(over: Partial<RollingDeps> = {}) {
       progress.set(run.id, { run, n_done: 0, n_total: SETS[setId].length });
       return run;
     },
-    saveGroup: async (g) => void groups.set(g.id, g),
+    createGroup: async (g) => void groups.set(g.id, { ...g, runs: [] }),
+    addRun: async (id, run_id, set_id) => void groups.get(id)!.runs.push({ run_id, set_id }),
     getGroup: async (id) => groups.get(id) ?? null,
     progress: async (ids) => ids.map((i) => progress.get(i)!),
     forecasts: async () => [],
@@ -65,7 +66,39 @@ describe("POST /v1/rolling", () => {
   });
 });
 
+describe("group first", () => {
+  it("creates the group before any run and keeps attached runs when a later run fails", async () => {
+    const order: string[] = [];
+    const base = fake();
+    const deps: RollingDeps = {
+      ...base.deps,
+      createGroup: async (g) => { order.push("group"); await base.deps.createGroup(g); },
+      createRun: async (a, s, m) => {
+        order.push("run");
+        if (s === "s2") throw new Error("boom");
+        return base.deps.createRun(a, s, m);
+      },
+    };
+    await expect(postRolling(post({ sets: ["s1", "s2"], model: "claude-haiku-5-5" }), deps)).rejects.toThrow("boom");
+    expect(order).toEqual(["group", "run", "run"]);
+    const [g] = [...base.groups.values()];
+    expect(g.runs).toEqual([{ run_id: "run_1", set_id: "s1" }]);
+  });
+});
+
 describe("GET /v1/rolling/{id}", () => {
+  it("leaves contaminated cutoffs out of the mean but lists them", async () => {
+    const { deps, progress } = fake({ forecasts: async () => [fc("run_1", "a", 0.9), fc("run_1", "b", 0.1), fc("run_2", "c", 0.0)] });
+    const { rolling_id } = await (await postRolling(post({ sets: ["s1", "s2"], model: "claude-haiku-5-5" }), deps)).json();
+    progress.get("run_1")!.n_done = 2;
+    progress.get("run_2")!.n_done = 1;
+    progress.get("run_2")!.run.contaminated = true;
+    const b = await (await getRolling(get("k1"), rolling_id, deps)).json();
+    expect(b.cutoffs).toHaveLength(2);
+    expect(b.cutoffs[1]).toMatchObject({ status: "done", contaminated: true });
+    expect(b.mean_excludes).toBe(1);
+    expect(b.mean.brier).toBeCloseTo(0.01);
+  });
   it("is owner only", async () => {
     const { deps } = fake();
     const { rolling_id } = await (await postRolling(post({ sets: ["s1"], model: "claude-haiku-5-5" }), deps)).json();

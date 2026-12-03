@@ -30,7 +30,10 @@ export interface RollingDeps {
   questionSet(setId: string): Promise<Question[]>;
   /** One frozen run per call, via createRunFromSet. */
   createRun(accountId: string, setId: string, model: string): Promise<Run>;
-  saveGroup(group: RollingGroup): Promise<void>;
+  /** Inserts the group row with no runs. Called before any run is created. */
+  createGroup(group: { id: string; account_id: string; model: string; created_at: string }): Promise<void>;
+  /** Attaches one created run to the group. */
+  addRun(rollingId: string, runId: string, setId: string, position: number): Promise<void>;
   getGroup(id: string): Promise<RollingGroup | null>;
   progress(runIds: string[]): Promise<RunProgress[]>;
   forecasts(runIds: string[]): Promise<Forecast[]>;
@@ -70,14 +73,16 @@ export async function postRolling(req: Request, deps: RollingDeps): Promise<Resp
     if (qs.length === 0) return bad("empty_set");
     if (qs.some((q) => q.as_of !== qs[0].as_of)) return Response.json({ error: "set_mixed_as_of" }, { status: 500 });
   }
-  const runs: RollingGroup["runs"] = [];
-  for (const s of setIds) {
+  // Group row first, then each run is attached as it is created. A failure leaves a group that lists every run made so far.
+  const id = `roll_${randomUUID()}`;
+  await deps.createGroup({ id, account_id: account.id, model, created_at: new Date().toISOString() });
+  const runIds: string[] = [];
+  for (const [i, s] of setIds.entries()) {
     const run = await deps.createRun(account.id, s, model);
-    runs.push({ run_id: run.id, set_id: s });
+    await deps.addRun(id, run.id, s, i);
+    runIds.push(run.id);
   }
-  const group: RollingGroup = { id: `roll_${randomUUID()}`, account_id: account.id, model, created_at: new Date().toISOString(), runs };
-  await deps.saveGroup(group);
-  return Response.json({ rolling_id: group.id, run_ids: runs.map((r) => r.run_id) }, { status: 201 });
+  return Response.json({ rolling_id: id, run_ids: runIds }, { status: 201 });
 }
 
 export interface CutoffResult {
@@ -119,6 +124,8 @@ export function buildRolling(group: RollingGroup, progress: RunProgress[], quest
     });
   }
   const doneCuts = cutoffs.filter((c) => c.status === "done");
+  // Contaminated cutoffs stay listed and flagged, but never enter the mean.
+  const meanCuts = doneCuts.filter((c) => !c.contaminated);
   return {
     rolling_id: group.id,
     model: group.model,
@@ -127,10 +134,11 @@ export function buildRolling(group: RollingGroup, progress: RunProgress[], quest
     complete: cutoffs.length > 0 && doneCuts.length === cutoffs.length,
     contaminated: cutoffs.some((c) => c.contaminated),
     cutoffs,
+    mean_excludes: doneCuts.length - meanCuts.length,
     mean: {
-      brier: mean(doneCuts.map((c) => c.brier as number)),
-      brier_market: mean(doneCuts.filter((c) => c.brier_market !== null).map((c) => c.brier_market as number)),
-      brier_agent_market_subset: mean(doneCuts.filter((c) => c.brier_agent_market_subset !== null).map((c) => c.brier_agent_market_subset as number)),
+      brier: mean(meanCuts.map((c) => c.brier as number)),
+      brier_market: mean(meanCuts.filter((c) => c.brier_market !== null).map((c) => c.brier_market as number)),
+      brier_agent_market_subset: mean(meanCuts.filter((c) => c.brier_agent_market_subset !== null).map((c) => c.brier_agent_market_subset as number)),
     },
   };
 }

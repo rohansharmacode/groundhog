@@ -163,7 +163,7 @@ export default function RollingPage() {
                       <td>{setLabel(c.as_of ? { set_id: c.set_id, as_of: c.as_of, count: 0 } : c.set_id)}</td>
                       <td><span className="pbar"><span className="track"><span className="fill" style={{ width: `${(c.n_done / Math.max(1, c.n_total)) * 100}%` }} /></span></span> <span className="num dim">{c.n_done}/{c.n_total}</span></td>
                       <td className="r num">{f3(c.brier)}</td>
-                      <td className={`r num ${c.brier_agent_market_subset !== null && c.brier_market !== null ? (c.brier_agent_market_subset < c.brier_market ? "pos" : "neg") : ""}`}>{f3(c.brier_agent_market_subset)}</td>
+                      <td className={`r num ${c.contaminated ? "neg" : c.brier_agent_market_subset !== null && c.brier_market !== null ? (c.brier_agent_market_subset < c.brier_market ? "pos" : "neg") : ""}`}>{f3(c.brier_agent_market_subset)}</td>
                       <td className="r num">{f3(c.brier_market)}</td>
                       <td className="r num">{c.n_market ?? "–"}</td>
                       <td>{c.contaminated ? <span className="tag bad">Contaminated</span> : <span className="dim">–</span>}</td>

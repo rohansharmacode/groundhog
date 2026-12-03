@@ -30,6 +30,7 @@ export default function ReportPage({ params }: { params: Promise<{ share_id: str
   if (leaked > 0) flags.push([`Read ${leaked} pages from after the cutoff`, "bad"]);
   if (r && !finished) flags.push([`Not finished: ${done} of ${qs.length} questions. Scores show when every question is done.`, "warn"]);
   if (r?.degraded) flags.push(["Degraded: date filter only", "warn"]);
+  if (r?.replay) flags.push(["REPLAY: a recorded run, served from the replay store", "warn"]);
   const trusted = finished && !stub && !r?.run.contaminated && leaked === 0;
 
   return (

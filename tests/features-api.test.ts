@@ -56,6 +56,7 @@ function deps(runs: DoneRun[], forecasts: Forecast[] = [], over: Partial<Feature
     // Newest first, as the SQL port returns them.
     doneRuns: async () => [...runs].sort((a, b) => b.created_at.localeCompare(a.created_at)),
     forecasts: async (ids) => forecasts.filter((f) => ids.includes(f.run_id)),
+    creditsByRun: async (ids) => new Map(ids.map((i) => [i, 10])),
     sourceRows: async () => [],
     transcripts: async () => new Map([["q1", []], ["q2", []]]),
     ...over,

@@ -96,6 +96,10 @@ export const mockApi: Api = {
     setTimeout(() => { balance += 1000; }, 4000);
     return { checkout_url: "https://example.invalid/mock-checkout" };
   },
+  async confirmCheckout(checkout_id) {
+    if (!checkout_id.startsWith("ch_")) throw new Error("HTTP 400 on /checkout/confirm");
+    return { balance: String(balance) };
+  },
 };
 
 export const MOCK_SET = data.set;

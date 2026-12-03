@@ -38,6 +38,8 @@ export interface Api {
   execute(run_id: string, question_id: string): Promise<void>;
   getRun(run_id: string): Promise<RunView>;
   checkout(pack_id: string, run_id: string): Promise<CheckoutResponse>;
+  /** After the CREEM redirect. Grants the credits if CREEM says the checkout is paid. Returns the new balance. */
+  confirmCheckout(checkout_id: string): Promise<{ balance: string }>;
 }
 
 export class RetryableError extends Error {
@@ -71,6 +73,8 @@ const real: Api = {
   getRun: (id) => http(`/runs/${id}`),
   checkout: (pack_id, run_id) =>
     http("/checkout", { method: "POST", body: JSON.stringify({ pack_id, run_id }) }),
+  confirmCheckout: (checkout_id) =>
+    http("/checkout/confirm", { method: "POST", body: JSON.stringify({ checkout_id }) }),
 };
 
 export const api: Api = MOCK ? mockApi : real;

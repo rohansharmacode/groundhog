@@ -1,6 +1,52 @@
 import type { ServedDocument } from "./types";
+import type { FetchedPage, KeenableHit } from "./keenable";
+
+/** True when acquired_at is after as_of, or cannot be read. Unknown counts as a leak. */
+export function isLeak(asOf: string, acquiredAt: string | null | undefined): boolean {
+  if (!acquiredAt) return true;
+  const a = Date.parse(acquiredAt);
+  const c = Date.parse(asOf);
+  if (Number.isNaN(a) || Number.isNaN(c)) return true;
+  return a > c;
+}
 
 /** Leak audit: drop documents with acquired_at after as_of and count them (section 12). */
-export function auditDocuments(_asOf: string, _docs: ServedDocument[]): { kept: ServedDocument[]; dropped: number } {
-  throw new Error("not implemented");
+export function auditDocuments(asOf: string, docs: ServedDocument[]): { kept: ServedDocument[]; dropped: number } {
+  const kept = docs.filter((d) => !isLeak(asOf, d.acquired_at));
+  return { kept, dropped: docs.length - kept.length };
+}
+
+export interface AuditContext {
+  runId: string;
+  questionId: string;
+  toolCallId: string;
+  asOf: string;
+  mode: "frozen" | "live";
+}
+
+/** Build the served_documents rows for search hits or fetched pages. Pages need status ok. */
+export function toServed(ctx: AuditContext, items: Array<KeenableHit | FetchedPage>): ServedDocument[] {
+  return items
+    .filter((i) => !("status" in i) || i.status === "ok")
+    .map((i) => ({
+      run_id: ctx.runId,
+      question_id: ctx.questionId,
+      tool_call_id: ctx.toolCallId,
+      url: i.url,
+      acquired_at: i.acquired_at ?? "",
+      published_at: i.published_at,
+      leaked: isLeak(ctx.asOf, i.acquired_at),
+    }));
+}
+
+/**
+ * Apply the mode rule. Frozen: drop leaks before the model sees them. Live: keep all, flag leaks.
+ * Returns the items the model may see, the rows to store, and the counts.
+ */
+export function applyAudit<T extends KeenableHit | FetchedPage>(ctx: AuditContext, items: T[]) {
+  const rows = toServed(ctx, items);
+  const leakedUrls = new Set(rows.filter((d) => d.leaked).map((d) => d.url));
+  const dropped = ctx.mode === "frozen" ? leakedUrls.size : 0;
+  const visible = ctx.mode === "frozen" ? items.filter((i) => !leakedUrls.has(i.url)) : items;
+  return { visible, rows, served: rows.length, leaked: leakedUrls.size, dropped };
 }

@@ -14,12 +14,12 @@ export function ForecastChart({ qs, other, mode }: { qs: QuestionView[]; other?:
   const x = (p: number) => L + p * (W - L - R);
   const h = hover !== null ? qs[hover] : null;
   const ghost = new Map((other ?? []).map((q) => [q.question_id, q.probability]));
-  const agentCol = mode === "frozen" ? "var(--accent)" : "#f472b6";
+  const agentCol = mode === "frozen" ? "var(--accent)" : "var(--text)";
 
   return (
     <div className="chart fc">
       <div className="legend">
-        <span><i style={{ background: agentCol, boxShadow: `0 0 8px ${agentCol}` }} />{mode === "frozen" ? "Frozen" : "Live"} forecast</span>
+        <span><i style={{ background: agentCol }} />{mode === "frozen" ? "Frozen" : "Live"} forecast</span>
         <span><i className="lg-mk" />Market</span>
         {other && other.length > 0 && <span><i className="lg-ghost" />{mode === "frozen" ? "Live" : "Frozen"} forecast</span>}
         <span><i className="lg-out good" />Outcome, agent closer</span>
@@ -32,7 +32,7 @@ export function ForecastChart({ qs, other, mode }: { qs: QuestionView[]; other?:
           <filter id="fc-glow" x="-200%" y="-200%" width="500%" height="500%"><feGaussianBlur stdDeviation="2.4" result="b" /><feMerge><feMergeNode in="b" /><feMergeNode in="SourceGraphic" /></feMerge></filter>
           <linearGradient id="fc-band" x1="0" x2="1"><stop offset="0" stopColor="#ef4444" stopOpacity="0.05" /><stop offset="0.5" stopColor="#ffffff" stopOpacity="0" /><stop offset="1" stopColor="#22c55e" stopOpacity="0.05" /></linearGradient>
         </defs>
-        <rect x={x(0)} y={T} width={x(1) - x(0)} height={qs.length * rowH} fill="url(#fc-band)" />
+        
         <g className="grid">
           {[0, 0.25, 0.5, 0.75, 1].map((t) => (
             <line key={t} x1={x(t)} x2={x(t)} y1={T} y2={H - 20} strokeDasharray={t === 0.5 ? "0" : "1 4"} strokeOpacity={t === 0.5 ? 0.9 : 0.6} />
@@ -55,14 +55,14 @@ export function ForecastChart({ qs, other, mode }: { qs: QuestionView[]; other?:
               <text x={6} y={cy + 3.5} fill="var(--text-3)" fontFamily="var(--mono)" fontSize={10}>{String(i + 1).padStart(2, "0")}</text>
               <line x1={x(0)} x2={x(1)} y1={cy} y2={cy} stroke="var(--line)" strokeOpacity={0.7} />
               {p !== null && m !== null && Math.abs(p - m) > 0.002 && (
-                <rect className="fc-beam" x={x(Math.min(p, m))} y={cy - 1.5} width={Math.abs(x(p) - x(m))} height={3} rx={1.5} fill={`url(#fc-beam-${p > m ? "r" : "l"})`} />
+                <rect className="fc-beam" x={x(Math.min(p, m))} y={cy - 0.5} width={Math.abs(x(p) - x(m))} height={1} fill={agentCol} fillOpacity={0.5} />
               )}
               {m !== null && <rect x={x(m) - 1} y={cy - 7} width={2} height={14} fill="#a1a1aa" />}
               {g !== null && <circle cx={x(g)} cy={cy} r={4} fill="none" stroke="#a1a1aa" strokeOpacity={0.6} strokeDasharray="2 2" style={{ transition: "cx 0.6s" }} />}
               {q.outcome !== null && (
-                <rect x={x(q.outcome) - 4.5} y={cy - 4.5} width={9} height={9} transform={`rotate(45 ${x(q.outcome)} ${cy})`} fill="none" stroke={outCol} strokeWidth={1.6} filter="url(#fc-glow)" />
+                <rect x={x(q.outcome) - 4.5} y={cy - 4.5} width={9} height={9} transform={`rotate(45 ${x(q.outcome)} ${cy})`} fill="none" stroke={outCol} strokeWidth={1.6} />
               )}
-              {p !== null && <circle className="fc-dot" cx={x(p)} cy={cy} r={4.5} fill={agentCol} filter="url(#fc-glow)" style={{ transition: "cx 0.6s cubic-bezier(.2,.8,.2,1)" }} />}
+              {p !== null && <circle className="fc-dot" cx={x(p)} cy={cy} r={3.5} fill={agentCol} style={{ transition: "cx 0.6s cubic-bezier(.2,.8,.2,1)" }} />}
               {p === null && q.status === "running" && <circle cx={x(0.5)} cy={cy} r={3} fill={agentCol}><animate attributeName="r" values="2;5;2" dur="1.2s" repeatCount="indefinite" /><animate attributeName="opacity" values="1;0.3;1" dur="1.2s" repeatCount="indefinite" /></circle>}
             </g>
           );

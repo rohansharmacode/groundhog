@@ -14,7 +14,7 @@ export function CreditMeter({ value, full, size = "sm" }: { value: number; full:
   const segs = size === "lg" ? 40 : 16;
   const lit = Math.ceil(Math.max(0, Math.min(1, ratio)) * segs);
   return (
-    <span className={`meter ${size}`} style={{ ["--meter" as string]: color }} title={ok ? `${value.toLocaleString()} of ${full.toLocaleString()} credits left` : "Balance unknown"}>
+    <span className={`meter ${size}`} style={{ ["--meter" as string]: color, ["--fill" as string]: `${Math.round(Math.max(0, Math.min(1, ratio)) * 100)}%` }} title={ok ? `${value.toLocaleString()} of ${full.toLocaleString()} credits left` : "Balance unknown"}>
       <span className="meter-n num">{ok ? <Num value={value} /> : "–"}</span>
       <span className="meter-u">credits</span>
       <span className="meter-bar" aria-hidden>

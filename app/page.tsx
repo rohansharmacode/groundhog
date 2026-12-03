@@ -157,7 +157,9 @@ export default function Home() {
   /** Wait until the balance covers the call, then return. */
   async function waitForPayment(need: string): Promise<boolean> {
     while (!cancelled.current) {
-      await new Promise((r) => setTimeout(r, 1500));
+      // Check for Cancel often, so the banner updates at once.
+      for (let i = 0; i < 5 && !cancelled.current; i++) await new Promise((r) => setTimeout(r, 300));
+      if (cancelled.current) break;
       const a = await api.account();
       setBalance(a.balance);
       if (creditsAtLeast(a.balance, need)) return true;

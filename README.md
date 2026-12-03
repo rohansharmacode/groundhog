@@ -118,6 +118,36 @@ Not included: Anthropic model tokens, CREEM fees. We have not measured either. T
 - CREEM runs in test mode only. No live payment is possible. The sandbox store expires 2026-12-09.
 - G7 (a paid checkout and the webhook round trip) was not completed in the gate run.
 
+## Backtest fleet on boat
+
+A backtest is questions x models x cutoff sets. The hosted app runs it one question after another. The fleet runs the same backtest on many [boat](https://boat.dev) sandboxes that are cloned from one prepared sandbox. boat is the real compute: every phase runs inside boat VMs.
+
+What `pnpm fleet:bench` does (`fleet/bench.ts`, boat REST API only, `fleet/boat.ts`):
+
+1. Prepare, one time: start a source sandbox, upload `git archive HEAD` (without `docs/`), run `pnpm install --frozen-lockfile`, save it as the saved snapshot `groundhog-fleet-<timestamp>`.
+2. Baseline A: one sandbox from the snapshot runs the whole workload with concurrency 1. This is how the hosted app runs a backtest today.
+3. Baseline B: one sandbox from the snapshot runs the whole workload with concurrency C (default 8). This is the honest comparison: plain async concurrency on one VM.
+4. Fleet: F sandboxes from the snapshot (default 30, at most 25 starts per minute), the workload split evenly, concurrency C on each VM.
+
+Each VM runs `fleet/worker.ts`. It calls the real `executeQuestion` of `lib/runner.ts` in frozen mode with the real Keenable adapter and the real Anthropic model (`GROUNDHOG_MODEL_STUB=1` selects the stub model). The bench measures time to all-ready, workload wall clock, end-to-end wall clock with the starts, VM-seconds, boat cost at the list price (default type 0.036 USD/h), model cost, Keenable cost, failures, and Brier per model per cutoff. It writes `fleet/results/<timestamp>.json` and `.md`. A stub-model run gets `-stub` in the file name and is labeled stub in every table.
+
+Rerun with one command (needs `BOAT_API_KEY` or `~/.config/groundhog/boat_key`, `KEENABLE_API_KEY`, `ANTHROPIC_API_KEY`):
+
+```
+pnpm fleet:bench                                   # 60 questions x claude-haiku-5-5, baselines A and B, fleet of 30
+pnpm fleet:bench --stub-model --fleet-size 3 --limit-per-set 2   # plumbing check, no model key needed
+```
+
+Flags: `--models`, `--sets`, `--limit-per-set`, `--fleet-size`, `--concurrency`, `--skip-baseline`, `--only prepare|baseline|fleet`, `--snapshot <name>` (reuse a kept snapshot), `--stub-model`, `--keep`, `--type`, `--starts-per-minute`. Behind an HTTPS proxy, set `NODE_USE_ENV_PROXY=1`.
+
+Safety: the API keys go to the worker only as per-command env, which boat does not save, and never to a sandbox disk, so the snapshot holds no secret. The boat key is redacted from all logs and results. Creates send an `Idempotency-Key`, 429 and 503 answers are retried after `Retry-After`, and every sandbox and the saved snapshot are deleted at the end, also on Ctrl-C (`--keep` keeps the snapshot). The bench checks `GET /sandboxes` and `GET /saved-snapshots` after cleanup and writes the result.
+
+Honest speedups: a speedup is shown only when every compared phase has 0 item errors and 0 failed VMs. Otherwise the results say "not comparable" with the error counts, so fast failures can not look like a gain. Rate limits: a full fleet makes up to 240 model calls at once (30 VMs x concurrency 8). The worker lets the Anthropic SDK retry each call up to 6 times (it honors `retry-after` on 429), and retries an item up to 5 times with a backoff of 5 s to 60 s plus jitter. If the account limit is still too low, lower `--concurrency`.
+
+Outside billing: the fleet bench does not use CREEM credits. The worker uses a pass-through meter and an in-memory database, so no credit is reserved or debited. Keenable and model calls are real and cost real money, and the results show those costs.
+
+Measured so far: stub model only, 6 items (2 per cutoff set), fleet of 3, three runs on 2026-12-03 (`fleet/results/*-stub.md`). Prepare took 23 s to 61 s; the saved snapshot is most of it (16 s to 54 s), pnpm install 3 s to 7 s. A sandbox from the snapshot was ready in 2.7 s to 4.5 s. Last run (`20261203-043222-stub.md`): end-to-end baseline A 10.6 s, baseline B 9.6 s, fleet 10.9 s. A stub question takes 0.2 s to 1.6 s, and each sandbox adds about 5 s to 8 s of fixed overhead (slice upload, tsx start, polling), so a stub run shows no speedup. It proves the plumbing and the cleanup. The real-model run is not done yet: it needs `ANTHROPIC_API_KEY`.
+
 ## Video
 
 The video is not part of this repo yet. The team will label every replayed part in the video.

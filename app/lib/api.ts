@@ -50,16 +50,17 @@ async function http<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
+// The proxy at app/api/ui/[...path] maps /api/ui/<sub> to /v1/<sub>, so paths here carry no /v1 prefix.
 const real: Api = {
-  account: () => http("/v1/account"),
+  account: () => http("/account"),
   createRun: (set_id, mode, model) =>
-    http("/v1/runs", { method: "POST", body: JSON.stringify({ set_id, mode, model }) }),
+    http("/runs", { method: "POST", body: JSON.stringify({ set_id, mode, model }) }),
   execute: async (run_id, qid) => {
-    await http(`/v1/runs/${run_id}/questions/${qid}/execute`, { method: "POST" });
+    await http(`/runs/${run_id}/questions/${qid}/execute`, { method: "POST" });
   },
-  getRun: (id) => http(`/v1/runs/${id}`),
+  getRun: (id) => http(`/runs/${id}`),
   checkout: (pack_id, run_id) =>
-    http("/v1/checkout", { method: "POST", body: JSON.stringify({ pack_id, run_id }) }),
+    http("/checkout", { method: "POST", body: JSON.stringify({ pack_id, run_id }) }),
 };
 
 export const api: Api = MOCK ? mockApi : real;

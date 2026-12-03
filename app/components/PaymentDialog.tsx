@@ -2,6 +2,7 @@
 import { QRCodeSVG } from "qrcode.react";
 import type { PaymentRequired } from "../../lib/types";
 
+/** Shown on HTTP 402. The run resumes by itself once the CREEM webhook grants credits. */
 export function PaymentDialog({
   info,
   waiting,
@@ -17,32 +18,42 @@ export function PaymentDialog({
   return (
     <div className="overlay" role="dialog" aria-modal="true">
       <div className="dialog">
-        <h2>Out of credits</h2>
-        <p>Balance {info.balance}. This call needs {info.required}.</p>
-        {!waiting ? (
-          <div className="packs">
-            {info.packs.map((p) => (
-              <button key={p.id} onClick={() => onPick(p.id)}>
-                {p.credits} credits for ${p.price_usd}
-              </button>
-            ))}
+        <div className="panel-h">
+          <h2>Run paused · out of credits</h2>
+          <span className="code">HTTP 402</span>
+        </div>
+        <div className="panel-b">
+          <div className="kv">
+            <span>Balance</span><span>{info.balance}</span>
+            <span>Required for next call</span><span>{info.required}</span>
+            <span>Code</span><span>{info.code}</span>
           </div>
-        ) : (
-          <div className="pay">
-            {waiting.startsWith("https://") ? (
-              <>
-                <QRCodeSVG value={waiting} size={200} />
-                <p>
-                  <a href={waiting} target="_blank" rel="noreferrer">Open checkout</a>
-                </p>
-              </>
-            ) : (
-              <p className="muted">Checkout link is not valid.</p>
-            )}
-            <p className="waiting">Waiting for payment. The run resumes by itself.</p>
-          </div>
-        )}
-        <button className="ghost" onClick={onClose}>Cancel</button>
+          {!waiting ? (
+            <div className="packs">
+              {info.packs.map((p) => (
+                <button key={p.id} className="pack" onClick={() => onPick(p.id)}>
+                  <span><div className="c">{p.credits.toLocaleString()} credits</div><div className="u">{p.id}</div></span>
+                  <span style={{ textAlign: "right" }}>
+                    <div className="p">${p.price_usd}</div>
+                    <div className="u">${(Number(p.price_usd) / p.credits).toFixed(4)} / credit</div>
+                  </span>
+                </button>
+              ))}
+            </div>
+          ) : waiting.startsWith("https://") ? (
+            <div className="qr">
+              <div className="box"><QRCodeSVG value={waiting} size={132} bgColor="#ffffff" fgColor="#0a0b0d" /></div>
+              <div>
+                <div style={{ color: "var(--text-2)", fontSize: 13, marginBottom: 8 }}>Scan, or open the CREEM test checkout.</div>
+                <a className="btn" href={waiting} target="_blank" rel="noreferrer">Open checkout ↗</a>
+              </div>
+            </div>
+          ) : (
+            <p style={{ color: "var(--text-3)" }}>Checkout link is not valid.</p>
+          )}
+          {waiting && <div className="waiting"><span className="spin" />Waiting for webhook. The run resumes by itself.</div>}
+        </div>
+        <div className="dialog-f"><button className="btn ghost" onClick={onClose}>Cancel run</button></div>
       </div>
     </div>
   );

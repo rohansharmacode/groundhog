@@ -1,10 +1,10 @@
 "use client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { PaymentRequired, RunMode } from "../lib/types";
 import { MOCK_SET } from "./lib/mock";
 import { api, MOCK, PaymentRequiredError, RetryableError, type RunView } from "./lib/api";
 import { creditsAtLeast } from "./lib/credits";
-import { asOfLabel, dur, pct, STUB_MODEL_ID } from "./lib/format";
+import { dur, pct, STUB_MODEL_ID } from "./lib/format";
 import { PaymentDialog } from "./components/PaymentDialog";
 import { QuestionTable } from "./components/QuestionTable";
 import { ScorePanel } from "./components/ScorePanel";
@@ -14,6 +14,11 @@ import { CommandPalette, type Command } from "./components/CommandPalette";
 import { Timeline, type Span } from "./components/Timeline";
 import { Toasts, type Toast } from "./components/Toasts";
 import { Wall } from "./components/Wall";
+import { Inspector } from "./components/Inspector";
+import { Compare } from "./components/Compare";
+import { CreditLedger, RunHistory } from "./components/Ledger";
+import { Shortcuts } from "./components/Shortcuts";
+import { gate, historyEntry, ledger, toCsv, upsertHistory, type HistoryEntry } from "./lib/derive";
 import { Num } from "./lib/useTween";
 import "./globals.css";
 
@@ -25,7 +30,6 @@ const REPLAY_IDS: Record<RunMode, string> = MOCK
       frozen: process.env.NEXT_PUBLIC_REPLAY_FROZEN_RUN ?? "",
       live: process.env.NEXT_PUBLIC_REPLAY_LIVE_RUN ?? "",
     };
-const MODE_LABEL: Record<RunMode, string> = { frozen: "Frozen", live: "Control" };
 
 export default function Home() {
   const [balance, setBalance] = useState<string>("0");
@@ -50,6 +54,15 @@ export default function Home() {
   const [focusQ, setFocusQ] = useState<string | null>(null);
   const [logOpen, setLogOpen] = useState(false);
   const toastId = useRef(0);
+  const [history, setHistory] = useState<HistoryEntry[]>([]);
+  const [query, setQuery] = useState("");
+  const [keysOpen, setKeysOpen] = useState(false);
+  const searchRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    try { const h = JSON.parse(localStorage.getItem("groundhog.history") ?? "[]"); if (Array.isArray(h)) setHistory(h); } catch { /* ignore */ }
+  }, []);
+  useEffect(() => { try { localStorage.setItem("groundhog.history", JSON.stringify(history)); } catch { /* ignore */ } }, [history]);
 
   const toast = useCallback((lv: Toast["lv"], title: string, body?: string) => {
     const id = ++toastId.current;
@@ -104,7 +117,7 @@ export default function Home() {
       if (q.probability !== null && o?.probability == null) push("info", `[${tag}] ${q.question_id} forecast p=${q.probability.toFixed(2)} market=${pct(q.market_prob_at_as_of)}`);
       if (o && o.status !== q.status) push(q.status === "error" ? "err" : q.status === "paused_payment" ? "warn" : "dbg", `[${tag}] ${q.question_id} ${o.status} -> ${q.status}`);
     }
-    if (v.score && !old?.score) toast("info", `${tag === "frozen" ? "Frozen" : "Control"} run done`, `Brier ${v.score.brier_agent_all.toFixed(3)} · leaked ${v.score.docs_leaked} of ${v.score.docs_served} docs`);
+    if (v.score && !old?.score) toast("info", `${tag === "frozen" ? "Frozen" : "Live"} run done`, `Brier ${v.score.brier_agent_all.toFixed(3)} · leaked ${v.score.docs_leaked} of ${v.score.docs_served} docs`);
     if (v.score && !old?.score) push("info", `[${tag}] run done. brier=${v.score.brier_agent_all.toFixed(3)} n=${v.score.n_all} leaked=${v.score.docs_leaked}/${v.score.docs_served}`);
     prevViews.current[m] = v;
   }, [push, toast]);
@@ -113,6 +126,7 @@ export default function Home() {
     const v = await api.getRun(id);
     diffLog(m, v);
     setViews((p) => ({ ...p, [m]: v }));
+    setHistory((h) => upsertHistory(h, historyEntry(v, Date.now())));
     return v;
   }, [diffLog]);
 
@@ -239,9 +253,9 @@ export default function Home() {
   }
 
   const cur = views[tab];
-  // Outcomes show only once the run is done. The server hides them too; this is a second gate.
-  const revealed = cur?.run.status === "done";
-  const qs = (cur?.questions ?? []).map((q) => (revealed || q.outcome === null ? q : { ...q, outcome: null }));
+  const other: RunMode = tab === "frozen" ? "live" : "frozen";
+  const qs = gate(cur);
+  const qsOther = gate(views[other]);
   const asOf = cur?.run.as_of ?? views.frozen?.run.as_of ?? views.live?.run.as_of ?? (MOCK ? MOCK_SET.as_of : (process.env.NEXT_PUBLIC_SET_AS_OF ?? "2026-09-01T00:00:00Z"));
   const done = qs.filter((q) => q.status === "done").length;
   const served = qs.reduce((s, q) => s + q.docs_served, 0);
@@ -252,11 +266,13 @@ export default function Home() {
   const elapsed = st ? (ended[tab] ?? now) - st : 0;
   const stub = cur?.run.model === STUB_MODEL_ID;
   const runStatus = paused ? "paused" : cur?.run.status ?? "idle";
+  const score = cur?.score ?? null;
 
   // Burn rate over the last 30 s, credits per minute.
   const recent = burn.filter((p) => p.t > now - 30_000);
   const rate = recent.length > 1 ? Math.max(0, ((recent[0]!.v - recent[recent.length - 1]!.v) / (recent[recent.length - 1]!.t - recent[0]!.t)) * 60_000) : 0;
   const balNum = Number(balance);
+  const rows = ledger(burn);
 
   const labels: [string, string][] = [];
   if (replay || cur?.replay) labels.push(["Replay", "accent"]);
@@ -265,21 +281,104 @@ export default function Home() {
   if (cur?.run.contaminated) labels.push(["Contaminated: the model may have seen the answers", "bad"]);
   if (cur?.degraded) labels.push(["Degraded: date filter only", "warn"]);
 
+  // Selected question. Falls back to the running one, then the first.
+  const selId = focusQ ?? qs.find((q) => q.status === "running")?.question_id ?? qs[0]?.question_id ?? null;
+  const selIdx = qs.findIndex((q) => q.question_id === selId);
+  const sel = selIdx >= 0 ? qs[selIdx]! : null;
+  const selOther = sel ? qsOther.find((q) => q.question_id === sel.question_id) ?? null : null;
+
+  function step(d: 1 | -1) {
+    if (!qs.length) return;
+    const n = (Math.max(0, selIdx) + d + qs.length) % qs.length;
+    const id = qs[n]!.question_id;
+    setFocusQ(id);
+    document.querySelector(`tr[data-q="${id}"]`)?.scrollIntoView({ block: "nearest" });
+  }
+
+  function exportCsv() {
+    if (!cur) return;
+    const url = URL.createObjectURL(new Blob([toCsv(cur)], { type: "text/csv" }));
+    const a = document.createElement("a");
+    a.href = url; a.download = `${cur.run.id}.csv`; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    push("info", `exported ${cur.run.id}.csv`);
+  }
+
+  async function loadRun(e: HistoryEntry) {
+    if (busy) return;
+    try {
+      const v = await api.getRun(e.id);
+      prevViews.current[e.mode] = v;
+      setViews((p) => ({ ...p, [e.mode]: v }));
+      setHistory((h) => upsertHistory(h, historyEntry(v, Date.now())));
+      setMode(e.mode); setTab(e.mode);
+      push("info", `loaded ${e.id}`);
+    } catch (err) {
+      toast("warn", "Could not load that run", err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  const pickMode = (m: RunMode) => { setMode(m); setTab(m); };
+  const goCompare = () => document.getElementById("compare")?.scrollIntoView({ behavior: "smooth" });
+
   const commands: Command[] = [
-    { id: "run-f", group: "Run", label: "Run frozen backtest", hint: "as of the cutoff", run: () => runMode("frozen"), disabled: busy },
-    { id: "run-l", group: "Run", label: "Run control backtest", hint: "live web", run: () => runMode("live"), disabled: busy },
+    { id: "run-f", group: "Run", label: "Run frozen backtest", hint: "r", run: () => runMode("frozen"), disabled: busy },
+    { id: "run-l", group: "Run", label: "Run live backtest", hint: "live web", run: () => runMode("live"), disabled: busy },
     { id: "replay", group: "Run", label: replay ? "Turn replay off" : "Turn replay on", run: () => setReplay((r) => !r) },
-    { id: "tab-f", group: "View", label: "Show frozen run", run: () => pickMode("frozen") },
-    { id: "tab-l", group: "View", label: "Show control run", run: () => pickMode("live") },
-    { id: "log", group: "View", label: "Toggle event log", run: () => setLogOpen((o) => !o) },
+    { id: "tab-f", group: "View", label: "Show frozen run", hint: "f", run: () => pickMode("frozen") },
+    { id: "tab-l", group: "View", label: "Show live run", hint: "l", run: () => pickMode("live") },
+    { id: "cmp", group: "View", label: "Compare frozen and live", hint: "c", run: goCompare },
+    { id: "log", group: "View", label: "Toggle event log", hint: "g", run: () => setLogOpen((o) => !o) },
+    { id: "csv", group: "Data", label: "Export questions as CSV", hint: "e", run: exportCsv, disabled: !cur },
+    { id: "keys", group: "View", label: "Keyboard shortcuts", hint: "?", run: () => setKeysOpen(true) },
     { id: "topup", group: "Billing", label: "Top up credits", hint: "CREEM checkout", run: () => void topUp(), disabled: !cur },
     { id: "clear", group: "View", label: "Clear event log", run: () => setLog([]) },
-    ...qs.map((q) => ({ id: `q-${q.question_id}`, group: "Questions", label: q.text, hint: q.question_id, run: () => { setFocusQ(q.question_id); document.getElementById("questions")?.scrollIntoView({ behavior: "smooth" }); } })),
+    ...history.map((e) => ({ id: `h-${e.id}`, group: "Runs", label: `Load ${e.id}`, hint: e.mode, run: () => void loadRun(e), disabled: busy })),
+    ...qs.map((q) => ({ id: `q-${q.question_id}`, group: "Questions", label: q.text, hint: q.question_id, run: () => { setFocusQ(q.question_id); document.querySelector(`tr[data-q="${q.question_id}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" }); } })),
   ];
-  const pickMode = (m: RunMode) => { setMode(m); setTab(m); };
+
+  // Single-key shortcuts. Ignored while typing or when a dialog is open.
+  const keyRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  keyRef.current = (e: KeyboardEvent) => {
+    const t = e.target as HTMLElement | null;
+    if (e.key === "Escape") { if (t === searchRef.current) { setQuery(""); t?.blur(); } setKeysOpen(false); setFocusQ(null); return; }
+    if (e.metaKey || e.ctrlKey || e.altKey || cmdk || pay) return;
+    if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+    const k = e.key;
+    if (k === "?") setKeysOpen((o) => !o);
+    else if (k === "/") { e.preventDefault(); searchRef.current?.focus(); }
+    else if (k === "j" || k === "ArrowDown") { if (qs.length) { e.preventDefault(); step(1); } }
+    else if (k === "k" || k === "ArrowUp") { if (qs.length) { e.preventDefault(); step(-1); } }
+    else if (k === "r") void runRef.current();
+    else if (k === "f") pickMode("frozen");
+    else if (k === "l") pickMode("live");
+    else if (k === "c") goCompare();
+    else if (k === "e") exportCsv();
+    else if (k === "g") setLogOpen((o) => !o);
+  };
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => keyRef.current(e);
+    window.addEventListener("keydown", h);
+    return () => window.removeEventListener("keydown", h);
+  }, []);
+
   const active = busy && mode === tab;
   const last = log[log.length - 1];
   const leakPct = served ? Math.round((leaked / served) * 100) : 0;
+  const otherName = other === "frozen" ? "Frozen run" : "Live run";
+
+  const metrics: { k: string; v: React.ReactNode; s?: React.ReactNode; cls?: string }[] = [
+    { k: "Answered", v: <><Num value={done} /><span className="of">/{qs.length || "–"}</span></> },
+    { k: "Elapsed", v: dur(elapsed) },
+    { k: "Searches", v: <Num value={calls} /> },
+    { k: "Pages read", v: <Num value={served} /> },
+    { k: "After the cutoff", v: <Num value={leaked} />, s: served ? `${leakPct}% of pages` : undefined, cls: leaked > 0 ? "bad" : "" },
+    { k: "Brier", v: score ? <Num value={score.brier_agent_all} digits={3} ms={900} /> : "–", s: score ? `n ${score.n_all}` : "Hidden until done", cls: score && score.brier_market !== null && score.brier_agent_all < score.brier_market ? "good" : "" },
+    { k: "Market brier", v: score?.brier_market != null ? score.brier_market.toFixed(3) : "–", s: score ? `n ${score.n_market}` : undefined },
+    { k: "Beat market", v: score ? `${score.beat_market_count}/${score.n_market}` : "–" },
+    { k: "Credits spent", v: score ? <Num value={score.credits_spent} /> : "–", s: score ? `$${Number(score.keenable_cost_usd).toFixed(3)} Keenable` : undefined },
+    { k: "Burn rate", v: rate > 0 ? rate.toFixed(0) : "0", s: "credits a minute", cls: rate > 0 ? "live" : "" },
+  ];
 
   return (
     <div className={`app ${active ? "is-live" : ""} ${paused ? "is-paused" : ""}`}>
@@ -293,13 +392,14 @@ export default function Home() {
           <span className="kv dim" title="Model">{cur?.run.model ?? MODEL}</span>
           <div className={`toggle ${mode}`} role="tablist">
             <span className="thumb" />
-            <button className={mode === "frozen" ? "on" : ""} onClick={() => pickMode("frozen")} title="Every search and page read is served as of the cutoff">Frozen web</button>
-            <button className={mode === "live" ? "on" : ""} onClick={() => pickMode("live")} title="Same agent and tools, today's web">Live web</button>
+            <button className={mode === "frozen" ? "on" : ""} onClick={() => pickMode("frozen")} title="Every search and page read is served as of the cutoff (f)">Frozen web</button>
+            <button className={mode === "live" ? "on" : ""} onClick={() => pickMode("live")} title="Same agent and tools, today's web (l)">Live web</button>
           </div>
           <button className={`pill ${replay ? "on" : ""}`} onClick={() => setReplay((r) => !r)} title="Replay a finished run">Replay</button>
         </div>
 
         <span className="spacer" />
+        <button className="pill ghost" onClick={() => setKeysOpen(true)} title="Keyboard shortcuts">?</button>
         <button className="pill ghost" onClick={() => setCmdk(true)} title="Command palette">⌘K</button>
         <div className={`credits ${rate > 0 ? "burning" : ""} ${balNum <= 0 ? "zero" : balNum < 20 ? "low" : ""}`} title="Prepaid CREEM credits. 1 credit = 1 search or 1 page read.">
           <Sparkline pts={burn} w={64} h={20} />
@@ -307,7 +407,7 @@ export default function Home() {
           <span className="cr-u">credits</span>
           <button className="cr-add" onClick={topUp} disabled={!cur}>Top up</button>
         </div>
-        <button className={`go ${busy ? "busy" : ""}`} onClick={run} disabled={busy} title="Run (Ctrl+Enter)">
+        <button className={`go ${busy ? "busy" : ""}`} onClick={run} disabled={busy} title="Run (r)">
           {busy ? <><span className="dot running" />Running</> : <>Run backtest</>}
         </button>
       </header>
@@ -317,22 +417,54 @@ export default function Home() {
       )}
       {error && <div className="err" onClick={() => setError(null)}>{error}</div>}
 
-      <section className="hero">
-        <Wall qs={qs} mode={tab} asOf={asOf} />
+      <section className="hero v4">
+        <div className="hero-grid">
+          <Wall qs={qs} mode={tab} asOf={asOf} />
+          <div className="metrics">
+            {metrics.map((m) => (
+              <div key={m.k} className={`metric ${m.cls ?? ""}`}>
+                <span className="m-k">{m.k}</span>
+                <span className="m-v num">{m.v}</span>
+                {m.s && <span className="m-s">{m.s}</span>}
+              </div>
+            ))}
+          </div>
+        </div>
         <div className="progress">
           <div className="barcode">
             {(qs.length ? qs : Array.from({ length: 20 }, () => null)).map((q, i) => (
-              <span key={i} className={`${q?.status ?? ""} ${q && focusQ === q.question_id ? "focus" : ""}`} title={q ? `${q.question_id}: ${q.status.replace("_", " ")}` : ""}
-                onClick={() => q && setFocusQ(focusQ === q.question_id ? null : q.question_id)} />
+              <span key={i} className={`${q?.status ?? ""} ${q && selId === q.question_id ? "focus" : ""}`} title={q ? `${q.question_id}: ${q.status.replace("_", " ")}` : ""}
+                onClick={() => q && setFocusQ(q.question_id)} />
             ))}
           </div>
           <p className="status-line">
             <span className={`dot ${paused ? "paused_payment" : runStatus === "running" ? "running" : runStatus === "done" ? "done" : "queued"}`} />
             {cur
-              ? <>{tab === "frozen" ? "Frozen run" : "Live run"} {paused ? "paused for payment" : runStatus === "done" ? "finished" : "running"}. <Num value={done} /> of {qs.length} questions answered in {dur(elapsed)}, <Num value={calls} /> searches.</>
-              : <>No run yet. Pick frozen or live web, then run a backtest.</>}
+              ? <>{tab === "frozen" ? "Frozen run" : "Live run"} <span className="num">{cur.run.id}</span> {paused ? "paused for payment" : runStatus === "done" ? "finished" : "running"}. <Num value={done} /> of {qs.length} questions answered.</>
+              : <>No run yet. Pick frozen or live web, then press <span className="kbd">r</span>.</>}
+            <span className="spacer" />
+            {views[other] && <button className="link" onClick={() => pickMode(other)}>Show {otherName.toLowerCase()}</button>}
           </p>
         </div>
+      </section>
+
+      <section className="work">
+        <div>
+          <div className="sec-row">
+            <h3 className="sec">Questions</h3>
+            <span className="spacer" />
+            <label className="search">
+              <input ref={searchRef} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Filter by text, id or host" />
+              <span className="kbd">/</span>
+            </label>
+            <button className="btn" onClick={exportCsv} disabled={!cur} title="Export (e)">Export CSV</button>
+          </div>
+          <QuestionTable qs={qs} focus={selId} onFocus={setFocusQ} query={query} />
+        </div>
+        <aside className="rail">
+          <h3 className="sec">Question</h3>
+          <Inspector q={sel} idx={selIdx} total={qs.length} other={selOther} otherLabel={otherName} span={sel ? spans[tab][sel.question_id] : undefined} now={now} onStep={step} />
+        </aside>
       </section>
 
       <section className="split">
@@ -346,20 +478,27 @@ export default function Home() {
         </div>
       </section>
 
-      <section className="split">
+      <section className="split" id="compare">
+        <div>
+          <h3 className="sec">Frozen against live</h3>
+          <Compare frozen={gate(views.frozen)} live={gate(views.live)} focus={selId} onPick={(id) => { setFocusQ(id); document.querySelector(`tr[data-q="${id}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" }); }} />
+        </div>
         <div>
           <h3 className="sec">Forecasts against the market</h3>
           {qs.length ? <ForecastChart qs={qs} /> : <div className="empty">Forecasts appear as each question is answered.</div>}
         </div>
+      </section>
+
+      <section className="split even">
         <div>
           <h3 className="sec">Credits</h3>
           <BurnChart pts={burn} marks={marks} />
+          <CreditLedger rows={rows} />
         </div>
-      </section>
-
-      <section id="questions">
-        <h3 className="sec">Questions</h3>
-        <QuestionTable qs={qs} focus={focusQ} onFocus={setFocusQ} />
+        <div>
+          <h3 className="sec">Run history</h3>
+          <RunHistory list={history} current={[views.frozen?.run.id, views.live?.run.id].filter((x): x is string => !!x)} onLoad={(e) => void loadRun(e)} onClear={() => setHistory([])} />
+        </div>
       </section>
 
       <footer className={`ticker ${logOpen ? "open" : ""}`}>
@@ -368,11 +507,13 @@ export default function Home() {
           {last ? <><span className={`lv ${last.lv}`}>{last.lv}</span><span className="msg">{last.msg}</span></> : <span className="msg dim">Waiting for a run</span>}
           <span className="spacer" />
           <span className="dim">{logOpen ? "Hide log" : `Log, ${log.length} events`}</span>
+          <span className="kbd">g</span>
         </button>
         {logOpen && <EventLog lines={log} />}
       </footer>
 
       <CommandPalette open={cmdk} onClose={() => setCmdk(false)} commands={commands} />
+      <Shortcuts open={keysOpen} onClose={() => setKeysOpen(false)} />
       <Toasts items={toasts} onDismiss={(id) => setToasts((t) => t.filter((x) => x.id !== id))} />
 
       {pay && pay.info.packs.length > 0 && (

@@ -11,8 +11,8 @@ type SortKey = "idx" | "status" | "calls" | "docs" | "leaked" | "p" | "delta" | 
 type Filter = "all" | "active" | "done" | "leaked" | "disagree";
 const ORDER: Record<QuestionView["status"], number> = { running: 0, paused_payment: 1, error: 2, queued: 3, done: 4 };
 
-/** Per question eval table. Sort by header, filter by chip, click a row for the search trace. */
-export function QuestionTable({ qs, focus, onFocus }: { qs: QuestionView[]; focus?: string | null; onFocus?: (id: string | null) => void }) {
+/** Per question eval table. Sort by header, filter by chip or text, click a row to inspect it. */
+export function QuestionTable({ qs, focus, onFocus, query = "" }: { qs: QuestionView[]; focus?: string | null; onFocus?: (id: string | null) => void; query?: string }) {
   const [openLocal, setOpenLocal] = useState<string | null>(null);
   const open = focus !== undefined ? focus : openLocal;
   const setOpen = onFocus ?? setOpenLocal;
@@ -57,10 +57,12 @@ export function QuestionTable({ qs, focus, onFocus }: { qs: QuestionView[]; focu
       : filter === "done" ? q.status === "done"
       : filter === "leaked" ? q.docs_leaked > 0
       : q.probability !== null && q.market_prob_at_as_of !== null && Math.abs(q.probability - q.market_prob_at_as_of) >= 0.15;
-    return qs.filter(keep).sort((a, b) => (val(a) - val(b)) * sort.dir || idx.get(a.question_id)! - idx.get(b.question_id)!);
-  }, [qs, sort, filter]);
+    const ql = query.trim().toLowerCase();
+    const match = (q: QuestionView) => !ql || q.text.toLowerCase().includes(ql) || q.question_id.toLowerCase().includes(ql) || q.hosts.some((h) => h.includes(ql));
+    return qs.filter((q) => keep(q) && match(q)).sort((a, b) => (val(a) - val(b)) * sort.dir || idx.get(a.question_id)! - idx.get(b.question_id)!);
+  }, [qs, sort, filter, query]);
 
-  if (qs.length === 0) return <div className="empty">press <span className="kbd">run</span> or <span className="kbd">⌘K</span></div>;
+  if (qs.length === 0) return <div className="empty">Questions appear when a run starts. Press <span className="kbd">r</span> to run.</div>;
 
   const counts: Record<Filter, number> = {
     all: qs.length,
@@ -80,7 +82,7 @@ export function QuestionTable({ qs, focus, onFocus }: { qs: QuestionView[]; focu
       <div className="chips">
         {(["all", "active", "done", "leaked", "disagree"] as Filter[]).map((f) => (
           <button key={f} className={`chip ${filter === f ? "on" : ""}`} onClick={() => setFilter(f)}>
-            {f === "disagree" ? "|Δ|≥15" : f}<span className="n">{counts[f]}</span>
+            {f === "disagree" ? "Gap ≥ 15 pts" : f[0]!.toUpperCase() + f.slice(1)}<span className="n">{counts[f]}</span>
           </button>
         ))}
       </div>
@@ -89,11 +91,11 @@ export function QuestionTable({ qs, focus, onFocus }: { qs: QuestionView[]; focu
         <thead>
           <tr>
             {th("idx", "#")}<th>question</th>{th("status", "")}
-            {th("docs", "docs", "r")}{th("p", "p · market")}{th("delta", "Δ", "r")}<th className="r">out</th>{th("brier", "brier", "r")}
+            {th("calls", "searches", "r")}{th("docs", "pages", "r")}{th("p", "p · market")}{th("delta", "Δ", "r")}<th className="r">out</th>{th("brier", "brier", "r")}
           </tr>
         </thead>
         <tbody>
-          {rows.length === 0 && <tr><td colSpan={8} className="empty">none</td></tr>}
+          {rows.length === 0 && <tr><td colSpan={9} className="empty">No questions match</td></tr>}
           {rows.map((q) => {
             const i = qs.indexOf(q);
             const p = q.probability, m = q.market_prob_at_as_of;
@@ -101,10 +103,11 @@ export function QuestionTable({ qs, focus, onFocus }: { qs: QuestionView[]; focu
             const isOpen = open === q.question_id;
             return (
               <Fragment key={q.question_id}>
-                <tr className={`q ${isOpen ? "open" : ""} ${flash.has(q.question_id) ? "flash" : ""}`} onClick={() => setOpen(isOpen ? null : q.question_id)}>
+                <tr data-q={q.question_id} className={`q ${isOpen ? "open" : ""} ${flash.has(q.question_id) ? "flash" : ""}`} onClick={() => setOpen(q.question_id)}>
                   <td className="qid">{String(i + 1).padStart(2, "0")}</td>
                   <td className="qtext" title={q.text}>{q.text}</td>
                   <td><span className="st" title={STATUS[q.status]}><span className={`dot ${q.status}`} /></span></td>
+                  <td className="r num">{q.queries.length || <span className="dim">0</span>}</td>
                   <td className="r num">{q.docs_served}{q.docs_leaked > 0 && <span className="lk"> +{q.docs_leaked}</span>}</td>
                   <td>
                     <div className="pbar">
@@ -120,20 +123,6 @@ export function QuestionTable({ qs, focus, onFocus }: { qs: QuestionView[]; focu
                   <td className="r num">{q.outcome === null ? <span className="dim">·</span> : q.outcome ? "YES" : "NO"}</td>
                   <td className="r num">{q.outcome !== null && p !== null ? f3(brier(p, q.outcome)) : "–"}</td>
                 </tr>
-                {isOpen && (
-                  <tr className="trace-row"><td colSpan={8} style={{ padding: 0, background: "var(--panel-2)" }}>
-                    <div className="trace">
-                      <div>
-                        <h4>queries</h4>
-                        {q.queries.length ? <ol>{q.queries.map((s, k) => <li key={k}>{s}</li>)}</ol> : <span style={{ color: "var(--text-3)" }}>none yet</span>}
-                      </div>
-                      <div>
-                        <h4>hosts</h4>
-                        {q.hosts.length ? q.hosts.map((h) => <span key={h} className="tag host">{h}</span>) : <span style={{ color: "var(--text-3)" }}>none yet</span>}
-                      </div>
-                    </div>
-                  </td></tr>
-                )}
               </Fragment>
             );
           })}

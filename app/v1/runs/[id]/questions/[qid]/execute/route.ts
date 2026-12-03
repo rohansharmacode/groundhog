@@ -2,6 +2,7 @@ import { accountFromRequest, unauthorized } from "../../../../../../../lib/auth"
 import { pgStore } from "../../../../../../../lib/db";
 import { executeQuestion } from "../../../../../../../lib/runner";
 import { getRunnerDeps, RunnerNotWiredError } from "../../../../../../../lib/runner-deps";
+import { hydrateEnvFromSettings } from "../../../../../../../lib/settings";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -9,6 +10,7 @@ export const maxDuration = 300;
 
 /** Section 10: POST /v1/runs/{id}/questions/{qid}/execute. 200 with the forecast, 402, or 503 to retry. */
 export async function POST(req: Request, ctx: { params: Promise<{ id: string; qid: string }> }): Promise<Response> {
+  await hydrateEnvFromSettings();
   const { id, qid } = await ctx.params;
   try {
     const account = await accountFromRequest(req, pgStore);

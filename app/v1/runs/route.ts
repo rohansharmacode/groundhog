@@ -6,6 +6,7 @@ import { isContaminated } from "../../../lib/guard";
 import { defaultMeterDeps, recoverAccount } from "../../../lib/meter";
 import { insertRun, questionSet } from "../../../lib/runner-db";
 import type { Question, Run } from "../../../lib/types";
+import { hydrateEnvFromSettings } from "../../../lib/settings";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -14,6 +15,7 @@ const bad = (code: string) => Response.json({ error: "bad_request", code }, { st
 
 /** Section 10: POST /v1/runs {set_id, mode, model}. The server takes as_of from the set, never from the caller. */
 export async function POST(req: Request): Promise<Response> {
+  await hydrateEnvFromSettings();
   try {
     const account = await accountFromRequest(req, pgStore);
     if (!account) return unauthorized();

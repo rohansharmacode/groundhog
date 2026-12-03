@@ -180,6 +180,14 @@ export default function Home() {
     setHistory((h) => upsertHistory(h, historyEntry(v, Date.now())));
     return v;
   }, [diffLog]);
+  // A run restored while it was still going has no poll of its own: refresh it until it finishes, so the counters do not freeze.
+  useEffect(() => {
+    if (busy) return;
+    const open = (["frozen", "live"] as const).filter((m) => { const v = views[m]; return v && !v.replay && v.run.status === "running"; });
+    if (!open.length) return;
+    const t = setInterval(() => { for (const m of open) { const v = views[m]; if (v) void refreshView(m, v.run.id).catch(() => {}); } }, 4000);
+    return () => clearInterval(t);
+  }, [busy, views, refreshView]);
 
   /** Wait until the balance covers the call, then return. */
   async function waitForPayment(need: string): Promise<boolean> {
@@ -377,11 +385,11 @@ export default function Home() {
   /** Reference for the meter: the highest balance seen, so a fresh top up reads as full. */
   const creditFull = Math.max(1, Number.isFinite(balNum) ? balNum : 0, ...burn.map((p) => p.v));
 
-  const labels: [string, string][] = [];
+  const labels: [string, string, string?][] = [];
   if (replay || cur?.replay) labels.push(["REPLAY", "accent"]);
   if (MOCK) labels.push(["Mock data", "warn"]);
   if (stub) labels.push(["Stub model, not a real result", "bad"]);
-  if (cur?.run.contaminated) labels.push(["Contaminated: the model may have seen the answers", "bad"]);
+  if (cur?.run.contaminated) labels.push(["Contaminated: the model may have seen the answers", "bad", "Model trained after this cutoff: it may already know the answers."]);
   if (cur?.degraded) labels.push(["Degraded: date filter only", "warn"]);
 
   // Selected question. Falls back to the running one, then the first.
@@ -485,15 +493,18 @@ export default function Home() {
     { k: "Pages after cutoff", v: <Num value={leaked} />, tip: "Pages the agent read that were captured after the cutoff. On the frozen web this must be 0.",
       s: served ? (leaked > 0 ? `${leakPct}% of ${served} ${served === 1 ? "page" : "pages"} leaked` : `0 of ${served} ${served === 1 ? "page" : "pages"}, sealed`) : "Should stay at 0",
       cls: served ? (leaked > 0 ? "bad" : "good") : "" },
-    { k: "Pages read", v: <Num value={served} />, s: `${calls} ${calls === 1 ? "search" : "searches"}`, tip: "Pages served to the agent, and how many web searches it ran." },
+    { k: "Pages read", v: <Num value={served} />, s: `${calls} ${calls === 1 ? "search" : "searches"} asked`, tip: "Search results and pages served to the agent. Only searches and read_pages pages are billed, so this is more than credits spent. The search count includes calls that were rejected." },
     { k: "Elapsed", v: elapsedText, s: runRate > 0 ? `${runRate.toFixed(0)} credits a minute` : "idle", tip: "Wall time of this run and the current credit burn rate.", cls: runRate > 0 ? "live" : "" },
-    { k: "Credits spent", v: score ? <Num value={score.credits_spent} /> : spentLive !== null ? <Num value={spentLive} /> : "–", s: score ? "$" + Number(score.keenable_cost_usd).toFixed(3) + " search cost" : spentLive !== null ? "so far, from the balance" : "1 credit per search or page", tip: "CREEM credits this run used, and what the searches cost us." },
+    { k: "Credits spent", v: score ? <Num value={score.credits_spent} /> : spentLive !== null ? <Num value={spentLive} /> : "–", s: score ? "$" + Number(score.keenable_cost_usd).toFixed(3) + " search cost" : spentLive !== null ? "so far, from the balance" : "1 credit per search or page", tip: "Credits billed for settled calls: 1 per search and 1 per page read with read_pages. Search results are not billed, and rejected or failed calls are not charged." },
     { k: "Balance", v: Number.isFinite(balNum) ? <Num value={balNum} /> : balance, s: balNum <= 0 ? "Empty. Top up to run" : balNum < 20 ? "Low. Top up soon" : "Enough to run", tip: "Prepaid credits left on the account.",
       cls: balNum <= 0 ? "bad" : balNum < 20 ? "warn" : "good" },
   ];
 
   // Next step: one plain sentence and one button, so the flow run, pay, resume, compare is obvious.
-  const fz = views.frozen?.run.status === "done", lv = views.live?.run.status === "done";
+  // A frozen and a live run compare only when they share model and set (same rule as the leak pair in lib/features-api.ts).
+  const paired = !!views.frozen && !!views.live && views.frozen.run.model === views.live.run.model && views.frozen.run.set_id === views.live.run.set_id;
+  const mismatch = !!views.frozen && !!views.live && !paired;
+  const fz = views.frozen?.run.status === "done", lv = views.live?.run.status === "done" && !mismatch;
   type Next = { tone: "good" | "bad" | "warn" | "info"; step: number; title: string; body: string; act?: { label: string; run: () => void } };
   const finalNext = (): Next => {
     const a = views.frozen?.score, b = views.live?.score;
@@ -546,7 +557,9 @@ export default function Home() {
     : !fz && !lv
     ? { tone: "info", step: 1, title: "Step 1: run the agent on the frozen web", body: "Every search and page is served as of the cutoff date, so the agent can not see the answer.", act: { label: "Run frozen backtest", run: () => runMode("frozen") } }
     : fz && !lv
-    ? { tone: "info", step: 2, title: "Step 2: run the same agent on the live web", body: "This is the control. It shows how much today's web leaks the answers and flatters the score.", act: { label: "Run live backtest", run: () => runMode("live") } }
+    ? mismatch && views.frozen
+    ? { tone: "info", step: 2, title: `Run the live web with ${modelLabel(views.frozen.run.model)} to compare`, body: `The loaded live run used ${modelLabel(views.live!.run.model)}, so it can not be compared with this frozen run. Pick ${modelLabel(views.frozen.run.model)} as the model, then run the live web.`, act: { label: "Run live backtest", run: () => runMode("live") } }
+    : { tone: "info", step: 2, title: "Step 2: run the same agent on the live web", body: "This is the control. It shows how much today's web leaks the answers and flatters the score.", act: { label: "Run live backtest", run: () => runMode("live") } }
     : !fz && lv
     ? { tone: "info", step: 1, title: "Now run the frozen web", body: "You have the live control. Run the frozen web to get the honest score.", act: { label: "Run frozen backtest", run: () => runMode("frozen") } }
     : finalNext();
@@ -590,7 +603,7 @@ export default function Home() {
             <button className="btn sm" onClick={() => { setIntroOpen(false); try { localStorage.setItem("groundhog.intro", "off"); } catch { /* ignore */ } }} aria-label="Dismiss">Dismiss</button>
           </div>
         )}
-        {labels.length > 0 && <div className="flags">{labels.map(([t, k]) => <span key={t} className={`tag ${k}`}><Glyph kind={(k === "bad" ? "leak" : k === "warn" ? "warn" : "info") as GlyphKind} />{t}</span>)}</div>}
+        {labels.length > 0 && <div className="flags">{labels.map(([t, k, tip]) => <span key={t} className={`tag ${k}`} title={tip}><Glyph kind={(k === "bad" ? "leak" : k === "warn" ? "warn" : "info") as GlyphKind} />{t}</span>)}</div>}
         {error && <div className="err" onClick={() => setError(null)} title="Click to dismiss">{error}</div>}
         <div className={`next ${next.tone}`}>
           <ol className="steps">
@@ -655,7 +668,7 @@ export default function Home() {
           <div className="col">
           <div className="card" id="compare">
             <div className="card-h"><p className="card-t">Frozen against live</p><p className="card-d">Same questions, same agent. Where the live web moved the forecast.</p></div>
-            <div className="card-c"><Compare frozen={gate(views.frozen)} live={gate(views.live)} focus={selId} onPick={(id) => { setFocusQ(id); document.querySelector(`tr[data-q="${id}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" }); }} /></div>
+            <div className="card-c">{mismatch ? <div className="empty">The frozen and live runs loaded here use different models or sets, so they are not compared. Run the live web with the model of the frozen run.</div> : <Compare frozen={gate(views.frozen)} live={gate(views.live)} focus={selId} onPick={(id) => { setFocusQ(id); document.querySelector(`tr[data-q="${id}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" }); }} />}</div>
           </div>
           <div className="card stage">
             <div className="card-h"><p className="card-t">Run trace</p><p className="card-d">One lane per question. Ticks are searches.</p></div>
@@ -665,7 +678,7 @@ export default function Home() {
           <div className="col">
           <div className="card">
             <div className="card-h"><p className="card-t">Score</p><p className="card-d">Brier score, lower is better. 0.25 is a coin flip.</p></div>
-            <div className="card-c">{views.frozen || views.live ? <ScorePanel frozen={views.frozen} live={views.live} /> : <div className="empty">Scores appear when a run finishes.</div>}</div>
+            <div className="card-c">{views.frozen || views.live ? <ScorePanel frozen={mismatch ? (tab === "frozen" ? views.frozen : null) : views.frozen} live={mismatch ? (tab === "live" ? views.live : null) : views.live} /> : <div className="empty">Scores appear when a run finishes.</div>}</div>
           </div>
           <div className="card">
             <div className="card-h"><p className="card-t">Forecasts against the market</p><p className="card-d">{tab === "frozen" ? "Frozen" : "Live"} run, probability of YES.</p></div>

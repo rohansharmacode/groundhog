@@ -166,7 +166,7 @@ export default function RollingPage() {
                       <td className={`r num ${c.contaminated ? "neg" : c.brier_agent_market_subset !== null && c.brier_market !== null ? (c.brier_agent_market_subset < c.brier_market ? "pos" : "neg") : ""}`}>{f3(c.brier_agent_market_subset)}</td>
                       <td className="r num">{f3(c.brier_market)}</td>
                       <td className="r num">{c.n_market ?? "–"}</td>
-                      <td>{c.contaminated ? <span className="tag bad">Contaminated</span> : <span className="dim">–</span>}</td>
+                      <td>{c.contaminated ? <span className="tag bad" title="Model trained after this cutoff: it may already know the answers. Left out of the mean.">Contaminated</span> : <span className="dim">–</span>}</td>
                     </tr>
                   ))}
                 </tbody>

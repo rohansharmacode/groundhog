@@ -23,8 +23,8 @@ export function ScorePanel({ frozen, live }: { frozen: RunView | null; live: Run
         ]}
       />
       <div className="score-foot">
-        {frozen?.run.contaminated && <span className="flag bad">Frozen run contaminated</span>}
-        {live?.run.contaminated && <span className="flag bad">Live run contaminated</span>}
+        {frozen?.run.contaminated && <span className="flag bad" title="Model trained after this cutoff: it may already know the answers.">Frozen run contaminated</span>}
+        {live?.run.contaminated && <span className="flag bad" title="Model trained after this cutoff: it may already know the answers.">Live run contaminated</span>}
         {stub && <span className="flag bad">Stub model, not a real result</span>}
         {a && <span className={a.docs_leaked > 0 ? "leak" : "clean"}><b>{a.docs_leaked}/{a.docs_served}</b> frozen pages after the cutoff</span>}
         {b && <span className={b.docs_leaked > 0 ? "leak" : "clean"}><b>{b.docs_leaked}/{b.docs_served}</b> live-web pages {b.docs_leaked > 0 ? "from " : ""}after the cutoff</span>}

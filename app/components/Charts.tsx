@@ -151,3 +151,21 @@ export function BrierBars({ rows }: { rows: { label: string; v: number | null; n
     </div>
   );
 }
+
+/** Tiny inline trend line for the credit meter. */
+export function Sparkline({ pts, w = 72, h = 22 }: { pts: BurnPoint[]; w?: number; h?: number }) {
+  const s = pts.slice(-40);
+  if (s.length < 2) return <svg width={w} height={h} />;
+  const max = Math.max(1, ...s.map((p) => p.v)), min = Math.min(...s.map((p) => p.v));
+  const t0 = s[0]!.t, t1 = s[s.length - 1]!.t || t0 + 1;
+  const x = (t: number) => ((t - t0) / Math.max(1, t1 - t0)) * (w - 2) + 1;
+  const y = (v: number) => h - 2 - ((v - min) / Math.max(1, max - min)) * (h - 4);
+  const d = s.map((p, i) => `${i ? "L" : "M"}${x(p.t).toFixed(1)},${y(p.v).toFixed(1)}`).join("");
+  const last = s[s.length - 1]!;
+  return (
+    <svg width={w} height={h} className="spark" aria-hidden>
+      <path d={d} fill="none" stroke="var(--accent)" strokeWidth={1.5} strokeLinejoin="round" />
+      <circle cx={x(last.t)} cy={y(last.v)} r={2.2} fill="var(--accent)" />
+    </svg>
+  );
+}

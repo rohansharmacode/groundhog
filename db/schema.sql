@@ -122,3 +122,7 @@ CREATE TABLE IF NOT EXISTS rolling_runs (
   position int NOT NULL,
   PRIMARY KEY (rolling_id, run_id)
 );
+
+-- Keenable gives no acquired_at for some documents (live fetch). Such a row is stored with
+-- acquired_at NULL and leaked = true (unknown counts as after the cutoff). Idempotent: a second run changes nothing.
+ALTER TABLE served_documents ALTER COLUMN acquired_at DROP NOT NULL;

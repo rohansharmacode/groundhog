@@ -1,4 +1,5 @@
 import type Anthropic from "@anthropic-ai/sdk";
+import type { StoredDocument } from "./audit";
 import { capRationale } from "./frozen-input";
 import { isBlockedUrl, unsafeFetchUrl } from "./guard";
 import type { BillableCall, MeterOutcome, MeterRequest } from "./meter";
@@ -10,7 +11,6 @@ import type {
   Run,
   RunMode,
   RunQuestion,
-  ServedDocument,
   ToolCallKind,
 } from "./types";
 
@@ -56,8 +56,8 @@ export interface RunnerDb {
    */
   finishRunQuestion(row: RunnerRunQuestion, forecast: Forecast, claimToken: string): Promise<boolean>;
   getForecast(runId: string, questionId: string): Promise<Forecast | null>;
-  /** Section 12 leak audit rows of one settled tool call. */
-  saveServedDocuments(rows: ServedDocument[]): Promise<void>;
+  /** Section 12 leak audit rows of one settled tool call. One bad row must not drop the others. */
+  saveServedDocuments(rows: StoredDocument[]): Promise<void>;
 }
 
 /** Meter port (section 9). The real adapter is meteredCall in lib/meter.ts. Integer credits only. */
@@ -84,7 +84,7 @@ export const FETCH_MAX_CHARS = 8000;
 export const CONTROL_FETCH_MAX_AGE_HOURS = 24;
 
 /** Served documents of one call, without tool_call_id. The runner adds the settled key. */
-export type ServedRow = Omit<ServedDocument, "tool_call_id">;
+export type ServedRow = Omit<StoredDocument, "tool_call_id">;
 
 /**
  * Keenable port. mode "frozen" uses Time Machine at asOf. mode "live" is the control run:

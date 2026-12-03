@@ -1,13 +1,12 @@
 import { anthropicModel, stubModel, verdaModel } from "./anthropic-model";
 import { isVerdaModel } from "./models";
-import { applyAudit, type AuditContext } from "./audit";
+import { applyAudit, type AuditContext, type StoredDocument } from "./audit";
 import { BLOCKED_HOSTS } from "./guard";
 import { keenableFromEnv, type Keenable } from "./keenable";
 import { defaultMeterDeps, meteredCall, recoverQuestion } from "./meter";
 import { createReplayWriter } from "./replay";
 import { pgReplayStore, pgRunnerDb } from "./runner-db";
 import type { FetchedPage, RunnerDeps, RunnerKeenable, RunnerMeter, RunnerModel, ServedRow } from "./runner";
-import type { ServedDocument } from "./types";
 
 /**
  * Wiring point for the runner ports. getRunnerDeps builds the real adapters on first use:
@@ -44,7 +43,7 @@ function writerFor(runId: string) {
   return w;
 }
 
-function stripKey(rows: ServedDocument[]): ServedRow[] {
+function stripKey(rows: StoredDocument[]): ServedRow[] {
   return rows.map(({ tool_call_id: _k, ...rest }) => rest);
 }
 

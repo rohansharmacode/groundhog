@@ -6,12 +6,36 @@ import { randomUUID } from "node:crypto";
 import { query, tx } from "./db";
 import { loadQuestionSet } from "./questions";
 import type { ReplayStore } from "./replay";
+import type { StoredDocument } from "./audit";
 import type { RunnerDb, RunnerRunQuestion } from "./runner";
 import type { Forecast, Question, ReplayStoreRow, Run, ServedDocument } from "./types";
 
 const RUN_COLS = `id, account_id, set_id, to_char(as_of AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS as_of, mode, model, status, contaminated`;
 const RQ_COLS = "run_id, question_id, status, transcript, pending_tool_use, usage, claim_token";
 const FORECAST_COLS = "run_id, question_id, probability, rationale, model_cost_usd::text AS model_cost_usd";
+
+/**
+ * Insert each served_documents row on its own. A row that fails is counted and logged once per call,
+ * and the other rows are still stored, so one bad document never drops the docs_served count of a call.
+ */
+export async function saveEach(rows: StoredDocument[], insert: (d: StoredDocument) => Promise<unknown>): Promise<{ saved: number; failed: number }> {
+  let saved = 0;
+  let failed = 0;
+  let first = "";
+  for (const d of rows) {
+    try {
+      await insert(d);
+      saved++;
+    } catch (e) {
+      failed++;
+      if (!first) first = e instanceof Error ? e.message : "error";
+    }
+  }
+  if (failed > 0) {
+    console.error(`served_documents write: ${failed} of ${rows.length} rows failed (${rows[0]!.tool_call_id}): ${first}`);
+  }
+  return { saved, failed };
+}
 
 const sets = new Map<string, Promise<Question[]>>();
 
@@ -93,13 +117,13 @@ export const pgRunnerDb: RunnerDb = {
     return r.rows[0] ?? null;
   },
   async saveServedDocuments(rows) {
-    for (const d of rows) {
-      await query(
+    await saveEach(rows, (d) =>
+      query(
         `INSERT INTO served_documents (run_id, question_id, tool_call_id, url, acquired_at, published_at, leaked)
          VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-        [d.run_id, d.question_id, d.tool_call_id, d.url, d.acquired_at || null, d.published_at, d.leaked],
-      );
-    }
+        [d.run_id, d.question_id, d.tool_call_id, d.url, d.acquired_at || null, d.published_at || null, d.leaked],
+      ),
+    );
   },
 };
 

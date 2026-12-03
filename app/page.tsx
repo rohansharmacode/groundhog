@@ -411,139 +411,176 @@ export default function Home() {
   const leakPct = served ? Math.round((leaked / served) * 100) : 0;
   const otherName = other === "frozen" ? "Frozen run" : "Live run";
 
-  const metrics: { k: string; v: React.ReactNode; s?: React.ReactNode; cls?: string }[] = [
-    { k: "Answered", v: <><Num value={done} /><span className="of">/{qs.length || "–"}</span></> },
-    { k: "Elapsed", v: dur(elapsed) },
-    { k: "Searches", v: <Num value={calls} /> },
-    { k: "Pages read", v: <Num value={served} /> },
-    { k: "After the cutoff", v: <Num value={leaked} />, s: served ? `${leakPct}% of pages` : undefined, cls: leaked > 0 ? "bad" : "" },
-    { k: "Brier", v: score ? <Num value={score.brier_agent_all} digits={3} ms={900} /> : "–", s: score ? `n ${score.n_all}` : "Hidden until done", cls: score && score.brier_market !== null && score.brier_agent_all < score.brier_market ? "good" : "" },
-    { k: "Market brier", v: score?.brier_market != null ? score.brier_market.toFixed(3) : "–", s: score ? `n ${score.n_market}` : undefined },
-    { k: "Beat market", v: score ? `${score.beat_market_count}/${score.n_market}` : "–" },
-    { k: "Credits spent", v: score ? <Num value={score.credits_spent} /> : "–", s: score ? `$${Number(score.keenable_cost_usd).toFixed(3)} Keenable` : undefined },
-    { k: "Burn rate", v: rate > 0 ? rate.toFixed(0) : "0", s: "credits a minute", cls: rate > 0 ? "live" : "" },
+  const bm = score?.brier_market ?? null;
+  const diff = score && bm !== null ? bm - score.brier_agent_all : null;
+  const metrics: { k: string; v: React.ReactNode; s?: React.ReactNode; cls?: string; tip: string }[] = [
+    { k: "Answered", v: <><Num value={done} /><span className="of">/{qs.length || "–"}</span></>, tip: "Questions the agent has answered in this run." },
+    { k: "Brier score", v: score ? <Num value={score.brier_agent_all} digits={3} ms={900} /> : "–", tip: "Average squared error of the forecasts. 0 is perfect, 0.25 is a coin flip. Lower is better.",
+      s: diff === null ? (score ? `n ${score.n_all}` : "Shown when the run is done") : leaked > 0 ? "Not trusted: read pages after the cutoff" : diff >= 0 ? `${diff.toFixed(3)} better than market` : `${(-diff).toFixed(3)} worse than market`,
+      cls: diff === null ? "" : leaked > 0 ? "warn" : diff >= 0 ? "good" : "bad" },
+    { k: "Market Brier", v: bm !== null ? bm.toFixed(3) : "–", s: score ? `${score.n_market} questions with a price` : "The baseline to beat", tip: "Brier score of the prediction market price at the cutoff. The agent should beat this." },
+    { k: "Beat market", v: score ? `${score.beat_market_count}/${score.n_market}` : "–", s: score ? (leaked > 0 ? "Inflated by leaked pages" : "closer to the outcome") : "Shown when the run is done", tip: "Questions where the agent was closer to the outcome than the market.",
+      cls: score && score.n_market ? (leaked > 0 ? "warn" : score.beat_market_count * 2 >= score.n_market ? "good" : "bad") : "" },
+    { k: "Pages after cutoff", v: <Num value={leaked} />, tip: "Pages the agent read that were published after the cutoff. On the frozen web this must be 0.",
+      s: served ? (leaked > 0 ? `${leakPct}% of ${served} pages leaked` : `0 of ${served} pages, sealed`) : "Should stay at 0",
+      cls: served ? (leaked > 0 ? "bad" : "good") : "" },
+    { k: "Pages read", v: <Num value={served} />, s: `${calls} searches`, tip: "Pages served to the agent, and how many web searches it ran." },
+    { k: "Elapsed", v: dur(elapsed), s: rate > 0 ? `${rate.toFixed(0)} credits a minute` : "idle", tip: "Wall time of this run and the current credit burn rate.", cls: rate > 0 ? "live" : "" },
+    { k: "Credits spent", v: score ? <Num value={score.credits_spent} /> : "–", s: score ? "$" + Number(score.keenable_cost_usd).toFixed(3) + " search cost" : "1 credit per search or page", tip: "CREEM credits this run used, and what the searches cost us." },
+    { k: "Balance", v: Number.isFinite(balNum) ? <Num value={balNum} /> : balance, s: balNum <= 0 ? "Empty. Top up to run" : balNum < 20 ? "Low. Top up soon" : "Enough to run", tip: "Prepaid credits left on the account.",
+      cls: balNum <= 0 ? "bad" : balNum < 20 ? "warn" : "good" },
   ];
+
+  // Next step: one plain sentence and one button, so the flow run, pay, resume, compare is obvious.
+  const fz = views.frozen?.run.status === "done", lv = views.live?.run.status === "done";
+  type Next = { tone: "good" | "bad" | "warn" | "info"; step: number; title: string; body: string; act?: { label: string; run: () => void } };
+  const finalNext = (): Next => {
+    const a = views.frozen?.score, b = views.live?.score;
+    const lk = b?.docs_leaked ?? 0;
+    return {
+      tone: lk > 0 ? "bad" : "good", step: 3,
+      title: lk > 0 ? `The live web leaked ${lk} pages from after the cutoff` : "No leaks on either web",
+      body: `Frozen Brier ${a ? a.brier_agent_all.toFixed(3) : "–"} is the honest score. Live Brier ${b ? b.brier_agent_all.toFixed(3) : "–"} ${lk > 0 ? "looks better only because it read the future." : "matches it."}`,
+      act: { label: "Open comparison", run: goCompare },
+    };
+  };
+  const next: Next = paused
+    ? { tone: "bad", step: fz ? 2 : 1, title: "Run paused: out of credits", body: "The agent stopped before its next search. Pay with the test card in the dialog and the run picks up where it left off." }
+    : busy
+    ? { tone: "info", step: mode === "frozen" ? 1 : 2, title: `Running on the ${mode === "frozen" ? "frozen" : "live"} web`, body: `${done} of ${qs.length || "?"} questions answered. Click any question to watch its searches and pages.` }
+    : balNum <= 0 && cur
+    ? { tone: "warn", step: fz ? 2 : 1, title: "No credits left", body: "Top up before the next run. Each search or page read costs 1 credit.", act: { label: "Top up", run: () => void topUp() } }
+    : !fz && !lv
+    ? { tone: "info", step: 1, title: "Step 1: run the agent on the frozen web", body: "Every search and page is served as of the cutoff date, so the agent can not see the answer.", act: { label: "Run frozen backtest", run: () => runMode("frozen") } }
+    : fz && !lv
+    ? { tone: "info", step: 2, title: "Step 2: run the same agent on the live web", body: "This is the control. It shows how much today's web leaks the answers and flatters the score.", act: { label: "Run live backtest", run: () => runMode("live") } }
+    : !fz && lv
+    ? { tone: "info", step: 1, title: "Now run the frozen web", body: "You have the live control. Run the frozen web to get the honest score.", act: { label: "Run frozen backtest", run: () => runMode("frozen") } }
+    : finalNext();
 
   return (
     <div className={`app ${active ? "is-live" : ""} ${paused ? "is-paused" : ""}`}>
-      <div className="grain" aria-hidden />
 
       <header className="bar">
         <div className="mark">Groundhog</div>
-
-        <div className="ctl">
-          <span className="kv" title="Question set">{SET_ID}</span>
-          <span className="kv dim" title="Model">{cur?.run.model ?? MODEL}</span>
-          <div className={`toggle ${mode}`} role="tablist">
-            <span className="thumb" />
-            <button className={mode === "frozen" ? "on" : ""} onClick={() => pickMode("frozen")} title="Every search and page read is served as of the cutoff (f)">Frozen web</button>
-            <button className={mode === "live" ? "on" : ""} onClick={() => pickMode("live")} title="Same agent and tools, today's web (l)">Live web</button>
-          </div>
-          <button className={`pill ${replay ? "on" : ""}`} onClick={() => setReplay((r) => !r)} title="Replay a finished run">Replay</button>
-        </div>
-
+        <span className="badge secondary" title="Question set">{SET_ID}</span>
+        <span className="kv dim" title="Model">{cur?.run.model ?? MODEL}</span>
         <span className="spacer" />
-        <button className="pill ghost" onClick={() => setKeysOpen(true)} title="Keyboard shortcuts">?</button>
-        <button className="pill ghost" onClick={() => setCmdk(true)} title="Command palette">⌘K</button>
+        <div className="seg" role="tablist">
+          <button className={mode === "frozen" ? "on" : ""} onClick={() => pickMode("frozen")} title="Every search and page read is served as of the cutoff (f)">Frozen web</button>
+          <button className={mode === "live" ? "on" : ""} onClick={() => pickMode("live")} title="Same agent and tools, today's web (l)">Live web</button>
+        </div>
+        <button className={`btn ${replay ? "on" : ""}`} onClick={() => setReplay((r) => !r)} title="Replay a finished run">Replay</button>
+        <button className="search-btn" onClick={() => setCmdk(true)} title="Command palette">
+          <svg className="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8" /><path d="m21 21-4.3-4.3" /></svg>
+          <span>Search</span><span className="spacer" /><span className="kbd">⌘K</span>
+        </button>
+        <button className="btn icon-only" onClick={() => setKeysOpen(true)} title="Keyboard shortcuts">?</button>
         <div className={`credits ${rate > 0 ? "burning" : ""} ${balNum <= 0 ? "zero" : balNum < 20 ? "low" : ""}`} title="Prepaid CREEM credits. 1 credit = 1 search or 1 page read.">
-          <Sparkline pts={burn} w={64} h={20} />
-          <span className="cr-n">{Number.isFinite(balNum) ? <Num value={balNum} /> : balance}</span>
+          <Sparkline pts={burn} w={48} h={18} />
+          <span className="cr-n num">{Number.isFinite(balNum) ? <Num value={balNum} /> : balance}</span>
           <span className="cr-u">credits</span>
           <button className="cr-add" onClick={topUp} disabled={!cur}>Top up</button>
         </div>
         <button className={`go ${busy ? "busy" : ""}`} onClick={() => void run()} disabled={busy} title="Run (r)">
-          {busy ? <><span className="dot running" />Running</> : <>Run backtest</>}
+          {busy ? <><span className="dot running" />Running</> : <><svg className="icon" viewBox="0 0 24 24"><polygon points="6 3 20 12 6 21 6 3" /></svg>Run backtest</>}
         </button>
       </header>
 
-      {labels.length > 0 && (
-        <div className="flags">{labels.map(([t, k]) => <span key={t} className={`flag ${k}`}>{t}</span>)}</div>
-      )}
-      {error && <div className="err" onClick={() => setError(null)}>{error}</div>}
-
-      <section className="hero v4">
-        <div className="hero-grid">
-          <Wall qs={qs} mode={tab} asOf={asOf} />
-          <div className="metrics">
-            {metrics.map((m) => (
-              <div key={m.k} className={`metric ${m.cls ?? ""}`}>
-                <span className="m-k">{m.k}</span>
-                <span className="m-v num">{m.v}</span>
-                {m.s && <span className="m-s">{m.s}</span>}
-              </div>
+      <main className="page">
+        {labels.length > 0 && <div className="flags">{labels.map(([t, k]) => <span key={t} className={`badge ${k}`}>{t}</span>)}</div>}
+        {error && <div className="err" onClick={() => setError(null)}>{error}</div>}
+        <div className={`next ${next.tone}`}>
+          <ol className="steps">
+            {["Frozen run", "Live run", "Compare"].map((t, i) => (
+              <li key={t} className={`${(i === 0 && fz) || (i === 1 && lv) || (i === 2 && fz && lv) ? "done" : ""} ${i + 1 === next.step ? "on" : ""}`}><span>{i + 1}</span>{t}</li>
             ))}
-          </div>
+          </ol>
+          <div className="next-t"><b>{next.title}</b><span>{next.body}</span></div>
+          {next.act && <button className="go" onClick={next.act.run} disabled={busy}>{next.act.label}</button>}
         </div>
-        <div className="progress">
-          <div className="barcode">
-            {(qs.length ? qs : Array.from({ length: 20 }, () => null)).map((q, i) => (
-              <span key={i} className={`${q?.status ?? ""} ${q && selId === q.question_id ? "focus" : ""}`} title={q ? `${q.question_id}: ${q.status.replace("_", " ")}` : ""}
-                onClick={() => q && setFocusQ(q.question_id)} />
-            ))}
-          </div>
-          <p className="status-line">
-            <span className={`dot ${paused ? "paused_payment" : runStatus === "running" ? "running" : runStatus === "done" ? "done" : "queued"}`} />
-            {cur
-              ? <>{tab === "frozen" ? "Frozen run" : "Live run"} <span className="num">{cur.run.id}</span> {paused ? "paused for payment" : runStatus === "done" ? "finished" : "running"}. <Num value={done} /> of {qs.length} questions answered.</>
-              : <>No run yet. Pick frozen or live web, then press <span className="kbd">r</span>.</>}
-            <span className="spacer" />
+        <div className="hero-cards">
+          <div className="card hero-wall"><Wall qs={qs} mode={tab} asOf={asOf} /></div>
+          <div className="card run-card">
+            <div className="run-h">
+              <p className="card-t">{tab === "frozen" ? "Frozen run" : "Live run"} {cur && <span className="num dim">{cur.run.id}</span>}</p>
+              <span className={`badge ${paused ? "warn" : runStatus === "running" ? "accent" : runStatus === "done" ? "good" : "secondary"}`}>
+                <span className={`dot ${paused ? "paused_payment" : runStatus === "running" ? "running" : runStatus === "done" ? "done" : "queued"}`} />
+                {paused ? "Paused for payment" : runStatus === "running" ? "Running" : runStatus === "done" ? "Finished" : "No run yet"}
+              </span>
+            </div>
+            <div className="run-sub"><span>{cur ? <><Num value={done} /> of {qs.length} questions</> : <>Press <span className="kbd">r</span> to run</>}</span><span className="num">{dur(elapsed)}</span></div>
+            <div className="barcode">
+              {(qs.length ? qs : Array.from({ length: 12 }, () => null)).map((q, i) => (
+                <span key={i} className={`${q?.status ?? ""} ${q && selId === q.question_id ? "focus" : ""}`} title={q ? `${q.question_id}: ${q.status.replace("_", " ")}` : ""}
+                  onClick={() => q && setFocusQ(q.question_id)} />
+              ))}
+            </div>
+            <div className="metrics">
+              {metrics.slice(1).map((m) => (
+                <div key={m.k} className={`metric ${m.cls ?? ""}`} title={m.tip}>
+                  <span className="m-k">{m.k}</span>
+                  <span className="m-v num">{m.v}</span>
+                  {m.s && <span className="m-s">{m.s}</span>}
+                </div>
+              ))}
+            </div>
             {views[other] && <button className="link" onClick={() => pickMode(other)}>Show {otherName.toLowerCase()}</button>}
-          </p>
-        </div>
-      </section>
-
-      <section className="work">
-        <div>
-          <div className="sec-row">
-            <h3 className="sec">Questions</h3>
-            <span className="spacer" />
-            <label className="search">
-              <input ref={searchRef} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Filter by text, id or host" />
-              <span className="kbd">/</span>
-            </label>
-            <button className="btn" onClick={exportCsv} disabled={!cur} title="Export (e)">Export CSV</button>
           </div>
-          <QuestionTable qs={qs} focus={selId} onFocus={setFocusQ} query={query} />
         </div>
-        <aside className="rail">
-          <h3 className="sec">Question</h3>
-          <Inspector q={sel} idx={selIdx} total={qs.length} other={selOther} otherLabel={otherName} span={sel ? spans[tab][sel.question_id] : undefined} now={now} onStep={step} />
-        </aside>
-      </section>
 
-      <section className="split">
-        <div className="stage">
-          <h3 className="sec">Run trace</h3>
-          <Timeline qs={qs} spans={spans[tab]} start={started[tab]} now={ended[tab] ?? now} marks={marks} />
+        <div className="work">
+          <div className="card">
+            <div className="card-bar">
+              <p className="card-t">Questions</p>
+              <span className="spacer" />
+              <label className="search">
+                <svg className="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8" /><path d="m21 21-4.3-4.3" /></svg>
+                <input ref={searchRef} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Filter by text, id or host" />
+                <span className="kbd">/</span>
+              </label>
+              <button className="btn" onClick={exportCsv} disabled={!cur} title="Export (e)">Export CSV</button>
+            </div>
+            <QuestionTable qs={qs} focus={selId} onFocus={setFocusQ} query={query} />
+          </div>
+          <aside className="card rail">
+            <Inspector q={sel} idx={selIdx} total={qs.length} other={selOther} otherLabel={otherName} span={sel ? spans[tab][sel.question_id] : undefined} now={now} onStep={step} />
+          </aside>
         </div>
-        <div>
-          <h3 className="sec">Score</h3>
-          <ScorePanel frozen={views.frozen} live={views.live} />
-        </div>
-      </section>
 
-      <section className="split" id="compare">
-        <div>
-          <h3 className="sec">Frozen against live</h3>
-          <Compare frozen={gate(views.frozen)} live={gate(views.live)} focus={selId} onPick={(id) => { setFocusQ(id); document.querySelector(`tr[data-q="${id}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" }); }} />
+        <div className="grid2">
+          <div className="card stage">
+            <div className="card-h"><p className="card-t">Run trace</p><p className="card-d">One lane per question. Ticks are searches.</p></div>
+            <div className="card-c"><Timeline qs={qs} spans={spans[tab]} start={started[tab]} now={ended[tab] ?? now} marks={marks} /></div>
+          </div>
+          <div className="card">
+            <div className="card-h"><p className="card-t">Score</p><p className="card-d">Brier score, lower is better. 0.25 is a coin flip.</p></div>
+            <div className="card-c"><ScorePanel frozen={views.frozen} live={views.live} /></div>
+          </div>
         </div>
-        <div>
-          <h3 className="sec">Forecasts against the market</h3>
-          {qs.length ? <ForecastChart qs={qs} /> : <div className="empty">Forecasts appear as each question is answered.</div>}
-        </div>
-      </section>
 
-      <section className="split even">
-        <div>
-          <h3 className="sec">Credits</h3>
-          <BurnChart pts={burn} marks={marks} />
-          <CreditLedger rows={rows} />
+        <div className="grid2" id="compare">
+          <div className="card">
+            <div className="card-h"><p className="card-t">Frozen against live</p><p className="card-d">Same questions, same agent. Where the live web moved the forecast.</p></div>
+            <div className="card-c"><Compare frozen={gate(views.frozen)} live={gate(views.live)} focus={selId} onPick={(id) => { setFocusQ(id); document.querySelector(`tr[data-q="${id}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" }); }} /></div>
+          </div>
+          <div className="card">
+            <div className="card-h"><p className="card-t">Forecasts against the market</p><p className="card-d">{tab === "frozen" ? "Frozen" : "Live"} run, probability of YES.</p></div>
+            <div className="card-c">{qs.length ? <ForecastChart qs={qs} /> : <div className="empty">Forecasts appear as each question is answered.</div>}</div>
+          </div>
         </div>
-        <div>
-          <h3 className="sec">Run history</h3>
-          <RunHistory list={history} current={[views.frozen?.run.id, views.live?.run.id].filter((x): x is string => !!x)} onLoad={(e) => void loadRun(e)} onClear={() => setHistory([])} />
+
+        <div className="grid2 even">
+          <div className="card">
+            <div className="card-h"><p className="card-t">Credits</p><p className="card-d">Prepaid CREEM credits. 1 credit per search or page read.</p></div>
+            <div className="card-c"><BurnChart pts={burn} marks={marks} /><CreditLedger rows={rows} /></div>
+          </div>
+          <div className="card">
+            <div className="card-h"><p className="card-t">Run history</p><p className="card-d">Runs started or loaded in this browser. Click one to load it.</p></div>
+            <div className="card-c"><RunHistory list={history} current={[views.frozen?.run.id, views.live?.run.id].filter((x): x is string => !!x)} onLoad={(e) => void loadRun(e)} onClear={() => setHistory([])} /></div>
+          </div>
         </div>
-      </section>
+      </main>
 
       <footer className={`ticker ${logOpen ? "open" : ""}`}>
         <button className="ticker-line" onClick={() => setLogOpen((o) => !o)}>

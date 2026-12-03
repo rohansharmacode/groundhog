@@ -13,7 +13,7 @@ export function CreditLedger({ rows }: { rows: LedgerRow[] }) {
           <tr key={r.t}>
             <td className="num dim">{clock(r.t)}</td>
             <td>{r.delta > 0 ? "Top up" : "Searches and page reads"}</td>
-            <td className={`r num ${r.delta > 0 ? "good" : ""}`}>{r.delta > 0 ? "+" : ""}{r.delta}</td>
+            <td className={`r num ${r.delta > 0 ? "pos" : "neg"}`}>{r.delta > 0 ? "+" : ""}{r.delta}</td>
             <td className="r num">{r.balance}</td>
           </tr>
         ))}

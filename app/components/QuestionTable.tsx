@@ -4,7 +4,7 @@ import type { QuestionView } from "../lib/api";
 import { brier, f3, pct } from "../lib/format";
 
 const STATUS: Record<QuestionView["status"], string> = {
-  queued: "queued", running: "running", paused_payment: "paused 402", done: "done", error: "error",
+  queued: "Queued", running: "Running", paused_payment: "Needs credits", done: "Done", error: "Error",
 };
 
 type SortKey = "idx" | "status" | "calls" | "docs" | "leaked" | "p" | "delta" | "brier";
@@ -90,8 +90,8 @@ export function QuestionTable({ qs, focus, onFocus, query = "" }: { qs: Question
       <table className="tbl">
         <thead>
           <tr>
-            {th("idx", "#")}<th>question</th>{th("status", "")}
-            {th("calls", "searches", "r")}{th("docs", "pages", "r")}{th("p", "p · market")}{th("delta", "Δ", "r")}<th className="r">out</th>{th("brier", "brier", "r")}
+            {th("idx", "#")}<th>Question</th>{th("status", "Status")}
+            {th("calls", "Searches", "r")}{th("docs", "Pages", "r")}{th("p", "Forecast vs market")}{th("delta", "Gap", "r")}<th className="r">Outcome</th>{th("brier", "Brier", "r")}
           </tr>
         </thead>
         <tbody>
@@ -106,7 +106,7 @@ export function QuestionTable({ qs, focus, onFocus, query = "" }: { qs: Question
                 <tr data-q={q.question_id} className={`q ${isOpen ? "open" : ""} ${flash.has(q.question_id) ? "flash" : ""}`} onClick={() => setOpen(q.question_id)}>
                   <td className="qid">{String(i + 1).padStart(2, "0")}</td>
                   <td className="qtext" title={q.text}>{q.text}</td>
-                  <td><span className="st" title={STATUS[q.status]}><span className={`dot ${q.status}`} /></span></td>
+                  <td><span className={`badge st-${q.status}`}><span className={`dot ${q.status}`} />{STATUS[q.status]}</span></td>
                   <td className="r num">{q.queries.length || <span className="dim">0</span>}</td>
                   <td className="r num">{q.docs_served}{q.docs_leaked > 0 && <span className="lk"> +{q.docs_leaked}</span>}</td>
                   <td>
@@ -119,9 +119,9 @@ export function QuestionTable({ qs, focus, onFocus, query = "" }: { qs: Question
                       <span className="num dim">{pct(m)}</span>
                     </div>
                   </td>
-                  <td className="r num" style={{ color: "var(--text-2)" }}>{d === null ? "–" : `${d > 0 ? "+" : ""}${(d * 100).toFixed(0)}`}</td>
+                  <td className={`r num ${d === null || Math.abs(d) < 0.005 || q.outcome === null ? "dim" : (d > 0) === (q.outcome === 1) ? "pos" : "neg"}`} title={q.outcome === null ? "Agent minus market, in points. Coloured when the question resolves." : "Agent minus market, in points. Green: moved toward the outcome. Red: moved away."}>{d === null ? "–" : `${d > 0 ? "+" : ""}${(d * 100).toFixed(0)}`}</td>
                   <td className="r num">{q.outcome === null ? <span className="dim">·</span> : q.outcome ? "YES" : "NO"}</td>
-                  <td className="r num">{q.outcome !== null && p !== null ? f3(brier(p, q.outcome)) : "–"}</td>
+                  <td className={`r num ${q.outcome !== null && p !== null && m !== null ? (brier(p, q.outcome) <= brier(m, q.outcome) ? "pos" : "neg") : ""}`} title={q.outcome !== null && m !== null ? `Market Brier ${f3(brier(m, q.outcome))}. Green beats the market, red is worse.` : "Brier score for this question"}>{q.outcome !== null && p !== null ? f3(brier(p, q.outcome)) : "–"}</td>
                 </tr>
               </Fragment>
             );

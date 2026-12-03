@@ -1,20 +1,54 @@
 /**
  * One-time deploy setup, run by POST /api/admin/setup. Safe to run again.
  * 1. Upsert CREEM products (ids kept in settings). 2. Demo customer and credit account (ids in settings).
- * 3. Webhook to APP_URL/api/webhooks/creem; the secret goes to the settings table, never to the response.
- * 0. No secret needed in env: the CREEM key (sandbox create) and the demo key (generated) go to settings when unset. APP_URL defaults to the Vercel production host.
+ * 3. Webhook to appUrl()/api/webhooks/creem; a new one when the stored one points to another URL. The secret goes to the settings table, never to the response.
+ * 0. No secret needed in env: the CREEM key (sandbox create) and the demo key (generated) go to settings when unset. appUrl(): APP_URL, else the Vercel production host.
  * 4. Demo account row keyed to the demo key (hash only). 5. Credit the demo account up to SEED_CREDITS (default 30).
  */
 import { randomBytes } from "node:crypto";
+import { appUrl as appUrlOf } from "./app-url";
 import { hashApiKey } from "./auth";
 import { CreemClient, PACKS, createSandbox, parseCredits } from "./creem";
 import { getPool } from "./db";
 import { getSetting, setSetting } from "./settings";
 
+export interface SettingsKv {
+  get(key: string): Promise<string | null>;
+  set(key: string, value: string): Promise<void>;
+}
+
+/**
+ * Webhook for url. Makes a new one when none is stored or the stored one points to another URL (for example localhost),
+ * then stores its id, URL and secret. Logs only the id and the URL, never the secret.
+ */
+export async function ensureWebhook(
+  creem: Pick<CreemClient, "createWebhook" | "webhookSecret">,
+  kv: SettingsKv,
+  url: string,
+  log: (line: string) => void = (l) => console.log(l),
+): Promise<{ id: string; url: string; created: boolean }> {
+  let id = await kv.get("webhook_id");
+  const storedUrl = await kv.get("webhook_url");
+  let created = false;
+  if (!id || storedUrl !== url) {
+    const wh = await creem.createWebhook(url, "groundhog", ["checkout.completed"]);
+    id = wh.id;
+    created = true;
+    const secret = wh.secret || (await creem.webhookSecret(id));
+    // Store the id and URL after the secret, so a failed secret write makes the next run try again.
+    if (secret) await kv.set("CREEM_WEBHOOK_SECRET", secret);
+    await kv.set("webhook_id", id);
+    await kv.set("webhook_url", url);
+    log(`setup: CREEM webhook ${id} -> ${url}${storedUrl && storedUrl !== url ? ` (was ${storedUrl})` : ""}`);
+  } else if (!(await kv.get("CREEM_WEBHOOK_SECRET"))) {
+    const secret = await creem.webhookSecret(id);
+    if (secret) await kv.set("CREEM_WEBHOOK_SECRET", secret);
+  }
+  return { id, url, created };
+}
+
 export async function runSetup(): Promise<Record<string, unknown>> {
-  const vercelHost = process.env.VERCEL_PROJECT_PRODUCTION_URL;
-  const appUrl = (process.env.APP_URL ?? (vercelHost ? `https://${vercelHost}` : "")).replace(/\/+$/, "");
-  if (!appUrl) throw new Error("APP_URL is not set");
+  const appUrl = appUrlOf();
   let demoKey = process.env.GROUNDHOG_DEMO_KEY || (await getSetting("GROUNDHOG_DEMO_KEY")) || "";
   if (!demoKey) {
     demoKey = `gh_${randomBytes(24).toString("hex")}`;
@@ -57,18 +91,9 @@ export async function runSetup(): Promise<Record<string, unknown>> {
   }
   out.creem_credit_account_id = credit;
 
-  let webhookId = await getSetting("webhook_id");
-  if (!webhookId) {
-    const wh = await creem.createWebhook(`${appUrl}/api/webhooks/creem`, "groundhog", ["checkout.completed"]);
-    webhookId = wh.id;
-    await setSetting("webhook_id", webhookId);
-    if (wh.secret) await setSetting("CREEM_WEBHOOK_SECRET", wh.secret);
-  }
-  if (!(await getSetting("CREEM_WEBHOOK_SECRET"))) {
-    const secret = await creem.webhookSecret(webhookId);
-    if (secret) await setSetting("CREEM_WEBHOOK_SECRET", secret);
-  }
-  out.webhook_id = webhookId;
+  const hook = await ensureWebhook(creem, { get: getSetting, set: setSetting }, `${appUrl}/api/webhooks/creem`);
+  out.webhook_id = hook.id;
+  out.webhook_url = hook.url;
   out.webhook_secret_stored = Boolean((await getSetting("CREEM_WEBHOOK_SECRET")) || process.env.CREEM_WEBHOOK_SECRET);
   if (!out.webhook_secret_stored) out.note = "set CREEM_WEBHOOK_SECRET from the CREEM dashboard";
 

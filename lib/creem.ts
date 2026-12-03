@@ -6,6 +6,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { appUrl } from "./app-url";
 import type { CreditPack } from "./types";
 
 export const CREEM_BASE = "https://test-api.creem.io";
@@ -35,6 +36,17 @@ export class CreemError extends Error {
   get insufficientBalance(): boolean {
     return this.status === 422 && this.code === "insufficient_balance";
   }
+}
+
+export type CreemRef = string | { id?: string } | null | undefined;
+
+/** Checkout object: the body of GET /v1/checkouts and the object of checkout.completed. */
+export interface CreemCheckout {
+  id?: string;
+  status?: string;
+  metadata?: Record<string, unknown> | null;
+  product?: CreemRef;
+  order?: { id?: string; status?: string; product?: CreemRef } | null;
 }
 
 export interface CreemTransaction {
@@ -141,6 +153,10 @@ export class CreemClient implements CreemLedger {
     if (b.customer_email) body.customer = { email: b.customer_email };
     return this.request<{ id: string; checkout_url: string }>("POST", "/v1/checkouts", body);
   }
+  /** GET /v1/checkouts?checkout_id=... (docs.creem.io operation retrieveCheckout). */
+  getCheckout(checkoutId: string) {
+    return this.request<CreemCheckout>("GET", `/v1/checkouts?checkout_id=${enc(checkoutId)}`);
+  }
   createWebhook(url: string, name: string, events: string[]) {
     return this.request<{ id: string; secret?: string }>("POST", "/v1/webhooks", { url, name, events });
   }
@@ -175,10 +191,10 @@ export async function createCheckout(
   if (!pack) throw new Error(`unknown pack ${packId}`);
   const productId = productIdForPack(packId);
   if (!productId) throw new Error(`no CREEM product for ${packId}`);
-  const appUrl = process.env.APP_URL ?? "http://localhost:3000";
+  const base = appUrl();
   const metadata: Record<string, string> = { account_id: accountId, pack_id: packId };
   if (runId) metadata.run_id = runId;
-  const r = await client.createCheckoutSession({ product_id: productId, success_url: runId ? `${appUrl}/?run=${encodeURIComponent(runId)}` : `${appUrl}/`, metadata });
+  const r = await client.createCheckoutSession({ product_id: productId, success_url: runId ? `${base}/?run=${encodeURIComponent(runId)}` : `${base}/`, metadata });
   return { checkout_url: r.checkout_url };
 }
 

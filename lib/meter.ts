@@ -2,6 +2,7 @@
  * Owns section 9: reserve, debit, call, settle or reverse.
  * Credits are integers. Amounts sent to CREEM are strings. Money from Keenable is a decimal string.
  */
+import { appUrl } from "./app-url";
 import { CreemClient, CreemError, PACKS, createCheckout, parseCredits, type CreemLedger } from "./creem";
 import { pgStore, type MoneyStore, type OpenToolCall } from "./db";
 import type { CreditPack, Decimal, PaymentRequired, ToolCall, ToolCallKind } from "./types";
@@ -75,7 +76,7 @@ async function paymentRequired(deps: MeterDeps, req: MeterRequest, balance?: num
   try {
     checkout_url = await deps.checkoutUrl(req.accountId, req.runId);
   } catch {
-    checkout_url = `${process.env.APP_URL ?? "http://localhost:3000"}/`;
+    checkout_url = `${appUrl()}/`;
   }
   return {
     ok: false,

@@ -261,6 +261,7 @@ describe("audit fixes", () => {
     for (const k of ["CREEM_PRODUCT_PACK_1K", "creem_customer_id", "creem_credit_account_id", "webhook_id", "CREEM_WEBHOOK_SECRET"]) {
       mocked.settings.set(k, `${k}_v`);
     }
+    mocked.settings.set("webhook_url", "https://app.test/api/webhooks/creem");
     vi.useFakeTimers({ now: 1_000 });
     await runSetup();
     vi.setSystemTime(2_000);

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ALLOWED_MODELS, MODEL_INFO, VERDA_MODELS, isAllowedModel, isVerdaModel, parseModel } from "../lib/models";
 import { modelCostUsd, modelOptions } from "../lib/runner";
 import { routedModel } from "../lib/runner-deps";
+import { isContaminated, modelCutoff } from "../lib/guard";
 import { verdaModel } from "../lib/anthropic-model";
 import type { RunnerModel } from "../lib/runner";
 
@@ -50,5 +51,13 @@ describe("verda models", () => {
 
   it("modelCostUsd for a Verda id", () => {
     expect(modelCostUsd("glm-5-4", 1_000_000, 1_000_000)).toBe("4.060000");
+  });
+
+  it("guard cutoffs", () => {
+    expect(isContaminated("2026-09-01T00:00:00Z", "glm-5-4")).toBe(false);
+    expect(isContaminated("2026-10-01T00:00:00Z", "kimi-k3-1-pro")).toBe(true);
+    expect(isContaminated("2026-10-01T00:00:00Z", "deepseek-4-1-flash-1017")).toBe(true);
+    expect(modelCutoff("claude-haiku-5-5")).toBe("2026-06-30T23:59:59Z");
+    expect(modelCutoff("glm-5-4-x")).toBeNull();
   });
 });

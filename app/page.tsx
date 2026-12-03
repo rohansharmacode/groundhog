@@ -72,6 +72,9 @@ export default function Home() {
   const lastPacks = useRef<PaymentRequired["packs"]>([]);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [introOpen, setIntroOpen] = useState(false);
+  const [historyReady, setHistoryReady] = useState(false);
+  const checkoutReturn = useRef(false);
+  const restoredFor = useRef("");
   const [query, setQuery] = useState("");
   const [keysOpen, setKeysOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -82,22 +85,34 @@ export default function Home() {
     setHistory(h);
     try { setIntroOpen(localStorage.getItem("groundhog.intro") !== "off"); } catch { setIntroOpen(true); }
     // A checkout return restores its own run.
-    if (new URL(window.location.href).searchParams.get("checkout_id")) return;
-    const pick = (m: RunMode) => h.find((e) => e.mode === m && !e.replay);
-    const newest = h.find((e) => !e.replay);
-    void (async () => {
-      for (const m of ["frozen", "live"] as const) {
-        const e = pick(m);
-        if (!e) continue;
-        try {
-          const v = await api.getRun(e.id);
-          prevViews.current[m] = v;
-          setViews((p) => (p[m] ? p : { ...p, [m]: v }));
-        } catch { /* the run is gone, keep the history row */ }
-      }
-      if (newest) { setTab(newest.mode); setMode(newest.mode); }
-    })();
+    checkoutReturn.current = !!new URL(window.location.href).searchParams.get("checkout_id");
+    setHistoryReady(true);
   }, []);
+  // Restore the newest frozen and live run of the picked set, once per set. Runs of another set are left in history.
+  useEffect(() => {
+    if (!historyReady || !SET_ID || checkoutReturn.current || restoredFor.current === SET_ID) return;
+    restoredFor.current = SET_ID;
+    let alive = true;
+    void (async () => {
+      let newest: RunMode | null = null;
+      for (const m of ["frozen", "live"] as const) {
+        const cands = history.filter((e) => e.mode === m && !e.replay && (!e.set_id || e.set_id === SET_ID)).slice(0, 4);
+        for (const e of cands) {
+          try {
+            const v = await api.getRun(e.id);
+            if (v.run.set_id !== SET_ID) continue;
+            if (!alive) return;
+            prevViews.current[m] = v;
+            setViews((p) => (p[m] ? p : { ...p, [m]: v }));
+            if (!newest) newest = m;
+            break;
+          } catch { /* the run is gone, keep the history row */ }
+        }
+      }
+      if (newest && alive) { setTab(newest); setMode(newest); }
+    })();
+    return () => { alive = false; };
+  }, [historyReady, SET_ID, history]);
   useEffect(() => { try { localStorage.setItem("groundhog.history", JSON.stringify(history)); } catch { /* ignore */ } }, [history]);
 
   const toast = useCallback((lv: Toast["lv"], title: string, body?: string) => {
@@ -339,7 +354,7 @@ export default function Home() {
   const other: RunMode = tab === "frozen" ? "live" : "frozen";
   const qs = gate(cur);
   const qsOther = gate(views[other]);
-  const asOf = cur?.run.as_of ?? views.frozen?.run.as_of ?? views.live?.run.as_of ?? (MOCK ? MOCK_SET.as_of : (process.env.NEXT_PUBLIC_SET_AS_OF ?? "2026-09-01T00:00:00Z"));
+  const asOf = cur?.run.as_of ?? views.frozen?.run.as_of ?? views.live?.run.as_of ?? (MOCK ? MOCK_SET.as_of : (sets.sets.find((x) => x.set_id === SET_ID)?.as_of ?? process.env.NEXT_PUBLIC_SET_AS_OF ?? "2026-09-01T00:00:00Z"));
   const done = qs.filter((q) => q.status === "done").length;
   const served = qs.reduce((s, q) => s + q.docs_served, 0);
   const leaked = qs.reduce((s, q) => s + q.docs_leaked, 0);
@@ -355,6 +370,8 @@ export default function Home() {
   // Burn rate over the last 30 s, credits per minute.
   const recent = burn.filter((p) => p.t > now - 30_000);
   const rate = recent.length > 1 ? Math.max(0, ((recent[0]!.v - recent[recent.length - 1]!.v) / (recent[recent.length - 1]!.t - recent[0]!.t)) * 60_000) : 0;
+  // The balance is shared by the account, so show the burn rate only while this tab's run is active.
+  const runRate = busy && mode === tab ? rate : 0;
   const balNum = Number(balance);
   const rows = ledger(burn);
   /** Reference for the meter: the highest balance seen, so a fresh top up reads as full. */
@@ -394,6 +411,7 @@ export default function Home() {
     if (busy) return;
     try {
       const v = await api.getRun(e.id);
+      if (SET_ID && v.run.set_id !== SET_ID) { toast("warn", "This run is from another question set", "Pick that set first, then load the run."); return; }
       prevViews.current[e.mode] = v;
       setViews((p) => ({ ...p, [e.mode]: v }));
       setHistory((h) => upsertHistory(h, historyEntry(v, Date.now())));
@@ -468,7 +486,7 @@ export default function Home() {
       s: served ? (leaked > 0 ? `${leakPct}% of ${served} ${served === 1 ? "page" : "pages"} leaked` : `0 of ${served} ${served === 1 ? "page" : "pages"}, sealed`) : "Should stay at 0",
       cls: served ? (leaked > 0 ? "bad" : "good") : "" },
     { k: "Pages read", v: <Num value={served} />, s: `${calls} ${calls === 1 ? "search" : "searches"}`, tip: "Pages served to the agent, and how many web searches it ran." },
-    { k: "Elapsed", v: elapsedText, s: rate > 0 ? `${rate.toFixed(0)} credits a minute` : "idle", tip: "Wall time of this run and the current credit burn rate.", cls: rate > 0 ? "live" : "" },
+    { k: "Elapsed", v: elapsedText, s: runRate > 0 ? `${runRate.toFixed(0)} credits a minute` : "idle", tip: "Wall time of this run and the current credit burn rate.", cls: runRate > 0 ? "live" : "" },
     { k: "Credits spent", v: score ? <Num value={score.credits_spent} /> : spentLive !== null ? <Num value={spentLive} /> : "–", s: score ? "$" + Number(score.keenable_cost_usd).toFixed(3) + " search cost" : spentLive !== null ? "so far, from the balance" : "1 credit per search or page", tip: "CREEM credits this run used, and what the searches cost us." },
     { k: "Balance", v: Number.isFinite(balNum) ? <Num value={balNum} /> : balance, s: balNum <= 0 ? "Empty. Top up to run" : balNum < 20 ? "Low. Top up soon" : "Enough to run", tip: "Prepaid credits left on the account.",
       cls: balNum <= 0 ? "bad" : balNum < 20 ? "warn" : "good" },

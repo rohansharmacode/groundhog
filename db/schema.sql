@@ -107,3 +107,18 @@ CREATE INDEX IF NOT EXISTS key_requests_ip_time ON key_requests (ip_hash, create
 -- Opt-in sharing: null until the owner calls POST /v1/runs/{id}/share. 128 random bits, never the run id.
 ALTER TABLE runs ADD COLUMN IF NOT EXISTS share_id text;
 CREATE UNIQUE INDEX IF NOT EXISTS runs_share_id ON runs (share_id);
+
+-- Rolling backtest (docs/rolling.md). One group per POST /v1/rolling, one row per frozen run in it.
+CREATE TABLE IF NOT EXISTS rolling_groups (
+  id text PRIMARY KEY,
+  account_id text NOT NULL REFERENCES accounts(id),
+  model text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS rolling_runs (
+  rolling_id text NOT NULL REFERENCES rolling_groups(id),
+  run_id text NOT NULL REFERENCES runs(id),
+  set_id text NOT NULL,
+  position int NOT NULL,
+  PRIMARY KEY (rolling_id, run_id)
+);

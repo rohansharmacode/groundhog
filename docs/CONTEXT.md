@@ -184,7 +184,7 @@ Fetch, `POST /v1/time-machine/fetch`:
 
 Versions, `POST /v1/time-machine/versions`: `url`, `from`, `to`, `collapse`, `limit`, `cursor`. Returns `versions[].acquired_at`, `has_more`, `next_cursor`. Free.
 
-Usage object on billed responses: `usage.items[]` with `sku`, `quantity`, `price`; `usage.total.amount` and `usage.total.amount_decimal` in USD. SKUs: `search.time_machine`, `fetch.time_machine`. Store `usage.total.amount_decimal` per call.
+Usage object on billed responses: `usage.items[]` with `sku`, `quantity`, `price`; `usage.total.amount` and `usage.cost.amount_decimal` in USD. SKUs: `search.time_machine`, `fetch.time_machine`. Store `usage.cost.amount_decimal` per call.
 
 Price: $4 per 1,000 searches, $4 per 1,000 pages.
 
@@ -325,7 +325,7 @@ For each billable call:
    - Debit fails or times out: add the credits back locally, delete the row, return a retryable 503. If CREEM says the balance is too low, refresh `balance_cached` from CREEM and go to step 3.
    - Debit succeeds: mark `debited`.
 5. Call Keenable. Keenable fails as a whole: call CREEM reverse with `idempotency_key` = `"rev:" + key`, add the credits back locally, mark `reversed`. A later attempt for the same tool call uses the key with a `:r2` suffix.
-6. Success: store the result in the row, mark `settled`, store `usage.total.amount_decimal`.
+6. Success: store the result in the row, mark `settled`, store `usage.cost.amount_decimal`.
 7. A request whose key is already `settled` returns the stored result and bills nothing.
 8. At run start: for every row left `reserved`, add the credits back and delete it. For every row left `debited`, reverse it. Then set `balance_cached` from the CREEM balance.
 

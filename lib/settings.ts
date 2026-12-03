@@ -13,13 +13,13 @@ export async function setSetting(key: string, value: string): Promise<void> {
 let hydratedAt = 0;
 
 /**
- * Copy CREEM_WEBHOOK_SECRET and CREEM_PRODUCT_* from the settings table to process.env, only where the env var is unset.
+ * Copy CREEM_WEBHOOK_SECRET, CREEM_API_KEY, GROUNDHOG_DEMO_KEY and CREEM_PRODUCT_* from the settings table to process.env, only where the env var is unset.
  * Cached for 60 s per server instance. A failure leaves env as it is.
  */
 export async function hydrateEnvFromSettings(): Promise<void> {
   if (Date.now() - hydratedAt < 60_000) return;
   try {
-    const r = await query<{ key: string; value: string }>("SELECT key, value FROM settings WHERE key = 'CREEM_WEBHOOK_SECRET' OR key LIKE 'CREEM_PRODUCT_%'");
+    const r = await query<{ key: string; value: string }>("SELECT key, value FROM settings WHERE key IN ('CREEM_WEBHOOK_SECRET', 'CREEM_API_KEY', 'GROUNDHOG_DEMO_KEY') OR key LIKE 'CREEM_PRODUCT_%'");
     for (const row of r.rows) if (!process.env[row.key]) process.env[row.key] = row.value;
     hydratedAt = Date.now();
   } catch {

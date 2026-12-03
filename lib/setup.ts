@@ -2,18 +2,33 @@
  * One-time deploy setup, run by POST /api/admin/setup. Safe to run again.
  * 1. Upsert CREEM products (ids kept in settings). 2. Demo customer and credit account (ids in settings).
  * 3. Webhook to APP_URL/api/webhooks/creem; the secret goes to the settings table, never to the response.
- * 4. Demo account row keyed to GROUNDHOG_DEMO_KEY. 5. Credit the demo account up to SEED_CREDITS (default 30).
+ * 0. No secret needed in env: the CREEM key (sandbox create) and the demo key (generated) go to settings when unset. APP_URL defaults to the Vercel production host.
+ * 4. Demo account row keyed to the demo key (hash only). 5. Credit the demo account up to SEED_CREDITS (default 30).
  */
+import { randomBytes } from "node:crypto";
 import { hashApiKey } from "./auth";
-import { CreemClient, PACKS, parseCredits } from "./creem";
+import { CreemClient, PACKS, createSandbox, parseCredits } from "./creem";
 import { getPool } from "./db";
 import { getSetting, setSetting } from "./settings";
 
 export async function runSetup(): Promise<Record<string, unknown>> {
-  const appUrl = process.env.APP_URL?.replace(/\/+$/, "");
-  const demoKey = process.env.GROUNDHOG_DEMO_KEY;
+  const vercelHost = process.env.VERCEL_PROJECT_PRODUCTION_URL;
+  const appUrl = (process.env.APP_URL ?? (vercelHost ? `https://${vercelHost}` : "")).replace(/\/+$/, "");
   if (!appUrl) throw new Error("APP_URL is not set");
-  if (!demoKey || !/^gh_[A-Za-z0-9_-]+$/.test(demoKey)) throw new Error("GROUNDHOG_DEMO_KEY must be set and start with gh_");
+  let demoKey = process.env.GROUNDHOG_DEMO_KEY || (await getSetting("GROUNDHOG_DEMO_KEY")) || "";
+  if (!demoKey) {
+    demoKey = `gh_${randomBytes(24).toString("hex")}`;
+    await setSetting("GROUNDHOG_DEMO_KEY", demoKey);
+  }
+  if (!/^gh_[A-Za-z0-9_-]+$/.test(demoKey)) throw new Error("GROUNDHOG_DEMO_KEY must start with gh_");
+  if (!process.env.CREEM_API_KEY) {
+    let key = await getSetting("CREEM_API_KEY");
+    if (!key) {
+      key = (await createSandbox()).apiKey;
+      await setSetting("CREEM_API_KEY", key);
+    }
+    process.env.CREEM_API_KEY = key;
+  }
   const creem = new CreemClient();
   const demoId = process.env.DEMO_ACCOUNT_ID ?? "acc_demo";
   const out: Record<string, unknown> = {};

@@ -52,7 +52,7 @@ export interface CreemLedger {
   balance(accountId: string): Promise<string>;
 }
 
-/** Key from CREEM_API_KEY, else from ~/.creem/sandbox.json. Never print it. */
+/** Key from CREEM_API_KEY (hydrateEnvFromSettings copies the settings value to env), else from ~/.creem/sandbox.json. Never print it. */
 export function loadApiKey(): string {
   let key = process.env.CREEM_API_KEY;
   if (!key) {
@@ -65,6 +65,20 @@ export function loadApiKey(): string {
   if (!key) throw new Error("CREEM key not found");
   if (!key.startsWith("creem_test_")) throw new Error("CREEM key is not a test key");
   return key;
+}
+
+/** Keyless sandbox create (section 4.5). Test host only. The caller must store apiKey and never log it. */
+export async function createSandbox(): Promise<{ apiKey: string }> {
+  const res = await fetch(new URL("/v1/sandboxes", CREEM_BASE), {
+    method: "POST",
+    headers: { "content-type": "application/json", "user-agent": "groundhog/0.1 (forecast benchmark)" },
+    body: "{}",
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!res.ok) throw new CreemError(res.status, null, `CREEM POST /v1/sandboxes: ${res.status}`);
+  const j = (await res.json()) as { apiKey?: string };
+  if (!j.apiKey?.startsWith("creem_test_")) throw new Error("CREEM sandbox gave no test key");
+  return { apiKey: j.apiKey };
 }
 
 export class CreemClient implements CreemLedger {

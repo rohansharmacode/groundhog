@@ -11,6 +11,7 @@
     "questions:import": "tsx scripts/questions-import.ts",
     "demo:seed": "tsx scripts/seed-demo.ts",
     "demo:preflight": "node scripts/not-built.mjs demo:preflight",
+    "app:setup": "tsx scripts/setup.ts",
     "db:migrate": "tsx scripts/migrate.ts"
   },
   "dependencies": {

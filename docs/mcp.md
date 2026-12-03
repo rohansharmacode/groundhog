@@ -33,6 +33,6 @@ claude mcp add --transport http groundhog https://groundhog-green.vercel.app/api
 | frozen_fetch | run_id, urls (1 to 3), question_id (optional) | pages, credits_charged |
 | submit_forecast | run_id, question_id, probability (0.01 to 0.99), rationale (optional) | forecast |
 | get_run | run_id | run view. Outcomes stay hidden until the run is done. |
-| get_balance | none | balance, checkout_url |
+| get_balance | none | balance |
 
 When credits run out, a tool returns an error with `checkout_url`. Open the URL, top up, then call the tool again.

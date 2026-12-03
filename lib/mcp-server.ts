@@ -20,8 +20,6 @@ export interface McpDeps {
   /** Run view of an owned run, or null. Outcomes stay hidden until the run is done (buildRunView). */
   getRunView(accountId: string, runId: string): Promise<unknown | null>;
   getBalance(accountId: string): Promise<{ balance: string }>;
-  /** Top-up checkout URL for the first pack. */
-  checkoutUrl(accountId: string): Promise<string>;
 }
 
 type ToolResult = { content: Array<{ type: "text"; text: string }>; isError?: boolean };
@@ -69,7 +67,7 @@ export function buildMcpServer(deps: McpDeps, account: { id: string }, authoriza
         const qs: PublicQuestion[] = questions.map(toPublicQuestion);
         return ok({ run_id: run.id, as_of: run.as_of, mode: run.mode, questions: qs });
       } catch (e) {
-        return fail({ error: e instanceof Error && e.message === "unknown_set" ? "unknown_set" : "create_run_failed" });
+        return fail({ error: e instanceof Error && (e.message === "unknown_set" || e.message === "empty_set" || e.message === "set_mixed_as_of") ? e.message : "create_run_failed" });
       }
     },
   );
@@ -121,16 +119,10 @@ export function buildMcpServer(deps: McpDeps, account: { id: string }, authoriza
 
   server.registerTool(
     "get_balance",
-    { description: "Get the credit balance. Includes a checkout_url to top up.", inputSchema: {} },
+    { description: "Get the credit balance. A checkout_url comes only with a payment_required error.", inputSchema: {} },
     async () => {
       const acc = await deps.getBalance(account.id);
-      let checkout_url: string | null = null;
-      try {
-        checkout_url = await deps.checkoutUrl(account.id);
-      } catch {
-        // The balance is still useful without a top-up link.
-      }
-      return ok({ balance: acc.balance, checkout_url });
+      return ok({ balance: acc.balance, top_up: "No checkout is created here. When a billed tool returns payment_required, open its checkout_url to top up." });
     },
   );
 

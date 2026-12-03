@@ -523,7 +523,11 @@ export async function executeQuestion(deps: RunnerDeps, runId: string, questionI
       };
       if (opts.thinking) params.thinking = opts.thinking;
       if (force && opts.forcedToolChoice) params.tool_choice = { type: "tool", name: "submit_forecast" };
-      if (force && !opts.forcedToolChoice) appendForceText(messages);
+      if (force && !opts.forcedToolChoice) {
+        // No forced tool_choice: offer only submit_forecast so that the model cannot call web_search again.
+        params.tools = TOOLS.filter((t) => t.name === "submit_forecast");
+        appendForceText(messages);
+      }
 
       const resp = await deps.model.createMessage(params);
       messages.push({ role: "assistant", content: resp.content as unknown as Anthropic.ContentBlockParam[] });

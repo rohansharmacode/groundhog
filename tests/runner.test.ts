@@ -461,4 +461,10 @@ describe("GET /v1/runs/{id} view", () => {
     expect(done.run.status).toBe("done");
     expect(done.score).toMatchObject({ n_all: 2, n_market: 1, docs_leaked: 1, credits_spent: 2 });
   });
+
+  it("sets degraded when a served document came from the query_time fallback", () => {
+    const data: RunData = { questions: [{ question_id: "q_1", status: "queued", transcript: [] }], forecasts: [], served: [], credits_spent: 0, keenable_cost_usd: "0.000000" };
+    expect(buildRunView(RUN, [Q], data).degraded).toBe(false);
+    expect(buildRunView(RUN, [Q], { ...data, degraded: true }).degraded).toBe(true);
+  });
 });

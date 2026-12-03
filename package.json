@@ -9,6 +9,7 @@
     "test": "vitest run --passWithNoTests",
     "creem:bootstrap": "tsx scripts/creem-bootstrap.ts",
     "questions:import": "tsx scripts/questions-import.ts",
+    "demo:seed": "tsx scripts/seed-demo.ts",
     "demo:preflight": "node scripts/not-built.mjs demo:preflight",
     "db:migrate": "tsx scripts/migrate.ts"
   },

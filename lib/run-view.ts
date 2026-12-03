@@ -58,5 +58,5 @@ export function buildRunView(run: Run, questions: Question[], data: RunData): Ru
         keenable_cost_usd: data.keenable_cost_usd,
       })
     : null;
-  return { run: { ...run, status }, questions: views, score, degraded: false, replay: false };
+  return { run: { ...run, status }, questions: views, score, degraded: data.degraded === true, replay: false };
 }

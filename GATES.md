@@ -28,3 +28,20 @@ Save fixtures in fixtures/ with secrets removed.
 - Gate rows: the Status column holds the HTTP code, or NOT RUN.
 - Keenable usage: the live API returns `usage.cost.amount_decimal` (see `fixtures/keenable-search-query-time-fallback.json`), not `usage.total.amount_decimal`. Section 9 step 6 must read `usage.cost.amount_decimal`.
 - CREEM reverse twice (checked 2026-12-03, test API, gate account): the second POST .../reverse with the same `transaction_id` returns 2xx and the same reversal transaction id. The balance changes once. A second reverse is not an error. `isAlreadyReversed` in lib/meter.ts also accepts a 4xx "already reversed", in case this changes.
+
+## Phase 1 thin slice (local)
+
+Run 2026-12-03 on local Postgres 16 and `next start`. Real Keenable and the real CREEM test API (test-api.creem.io). Model was the stub (`GROUNDHOG_MODEL_STUB=1`, run model "stub", so `contaminated` is true and the run is not a real model result).
+
+| Step | Request | Status | Result |
+|---|---|---|---|
+| Seed | `pnpm demo:seed` (credit 3 on the test credit account) | ok | account acc_demo balance 3 |
+| Account | `GET /v1/account` | 200 | `balance` "3" |
+| Create run | `POST /v1/runs {set_id:"2026-09-01-mixed", mode:"frozen"}` | 200 | run with `as_of` 2026-09-01, model "stub" |
+| Execute q001 | `POST /v1/runs/{id}/questions/q001/execute` | 200 | forecast 0.4. Keenable search used the `query_time` fallback (replay_store source "query_time"). One CREEM debit, `tool_calls` state settled, cost 0.004 USD |
+| Execute q002, q003 | same | 200 | forecasts stored. Balance 3 to 0 after three questions. 9 documents served, 0 leaked |
+| Execute q004 at balance 0 | same | 402 | `insufficient_credits`, `checkout_url` https://creem.io/test/checkout/... , question `paused_payment` |
+| Score | seed to 17, execute q004 to q020 | 200 x17 | run `done`. `n_all` 20, `brier_agent_all` 0.26, `brier_market` 0.1015, `beat_market_count` 3, `docs_served` 60, `docs_leaked` 0, `credits_spent` 20, `keenable_cost_usd` 0.08 |
+| Degraded flag | `GET /v1/runs/{id}` | 200 | `degraded` true (every search came from `query_time`) |
+
+Notes: the score uses a fixed stub forecast of 0.4, so it shows the pipeline only. Not run: Time Machine (G1 returns 403 on this key, so every call fell back), a real model, the webhook top-up.

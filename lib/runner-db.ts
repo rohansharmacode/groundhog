@@ -121,11 +121,13 @@ export interface RunData {
   served: Array<Pick<ServedDocument, "question_id" | "url" | "leaked">>;
   credits_spent: number;
   keenable_cost_usd: string;
+  /** True when any served document came from the query_time fallback (gate G1). */
+  degraded?: boolean;
 }
 
 /** Everything GET /v1/runs/{id} needs, in four queries. */
 export async function loadRunData(runId: string): Promise<RunData> {
-  const [qs, fs, sd, money] = await Promise.all([
+  const [qs, fs, sd, money, deg] = await Promise.all([
     query<RunData["questions"][number]>("SELECT question_id, status, transcript FROM run_questions WHERE run_id = $1", [runId]),
     query<Forecast>(`SELECT ${FORECAST_COLS} FROM forecasts WHERE run_id = $1`, [runId]),
     query<RunData["served"][number]>("SELECT question_id, url, leaked FROM served_documents WHERE run_id = $1", [runId]),
@@ -134,8 +136,13 @@ export async function loadRunData(runId: string): Promise<RunData> {
        FROM tool_calls WHERE run_id = $1 AND state = 'settled'`,
       [runId],
     ),
+    query<{ n: string }>(
+      "SELECT count(*)::text AS n FROM replay_store WHERE run_id = $1 AND source = 'keenable' AND response->>'source' = 'query_time'",
+      [runId],
+    ),
   ]);
   return {
+    degraded: Number.parseInt(deg.rows[0]?.n ?? "0", 10) > 0,
     questions: qs.rows,
     forecasts: fs.rows,
     served: sd.rows,

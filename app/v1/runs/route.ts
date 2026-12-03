@@ -28,7 +28,8 @@ export async function POST(req: Request): Promise<Response> {
     const setId = typeof body.set_id === "string" ? body.set_id : "";
     const mode = body.mode;
     if (mode !== "frozen" && mode !== "live") return bad("invalid_mode");
-    const model = body.model === undefined ? DEFAULT_RUNNER_MODEL : body.model;
+    // A stub run is always labelled "stub", so it is never shown as a real model run.
+    const model = process.env.GROUNDHOG_MODEL_STUB === "1" ? "stub" : body.model === undefined ? DEFAULT_RUNNER_MODEL : body.model;
     if (typeof model !== "string" || !/^[a-z0-9.-]{1,64}$/.test(model)) return bad("invalid_model");
 
     let questions: Question[];

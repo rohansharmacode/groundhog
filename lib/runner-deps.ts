@@ -1,4 +1,4 @@
-import { anthropicModel } from "./anthropic-model";
+import { anthropicModel, stubModel } from "./anthropic-model";
 import { applyAudit, type AuditContext } from "./audit";
 import { BLOCKED_HOSTS } from "./guard";
 import { keenableFromEnv, type Keenable } from "./keenable";
@@ -114,7 +114,7 @@ export function realRunnerDeps(): RunnerDeps {
     createMessage(params) {
       if (!m) {
         try {
-          m = anthropicModel();
+          m = process.env.GROUNDHOG_MODEL_STUB === "1" ? stubModel() : anthropicModel();
         } catch {
           throw new RunnerNotWiredError("ANTHROPIC_API_KEY");
         }

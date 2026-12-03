@@ -2,7 +2,7 @@ import { createHmac } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import type Anthropic from "@anthropic-ai/sdk";
 import { frozenSearch, type ByoDeps } from "../lib/byo-api";
-import { meteredCall, recoverAccount, type BillableCall, type MeterDeps, type MeterRequest } from "../lib/meter";
+import { meteredCall, recoverAccount, recoverQuestion, type BillableCall, type MeterDeps, type MeterRequest } from "../lib/meter";
 import { executeQuestion, type RunnerDeps, type RunnerRunQuestion } from "../lib/runner";
 import type { Forecast, Question, Run } from "../lib/types";
 import { handleCreemWebhook } from "../lib/webhook";
@@ -179,6 +179,63 @@ describe("audit fixes", () => {
     expect(await res.json()).toMatchObject({ code: "question_done" });
     expect(t.meterCalls).toEqual([]);
     expect(t.creem.balances.get(CA)).toBe(5);
+  });
+
+  it("F4: a result delivered after a lost-lease reverse is charged in CREEM", async () => {
+    const { store, creem, deps } = money(5);
+    const req = { accountId: ACC, runId: RUN.id, questionId: "q1", toolUseId: "byo_search_k", kind: "search" as const, credits: 1, claimToken: null };
+    const realDebit = creem.debit.bind(creem);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let first = true;
+    creem.debit = async (a: string, amt: string, ref: string, key: string) => {
+      const t = await realDebit(a, amt, ref, key);
+      if (first) { first = false; await gate; }
+      return t;
+    };
+    const m1 = meteredCall(deps, req, async () => ({ result: { n: 1 }, cost_usd: null }));
+    while (creem.debitCalls.length === 0) await new Promise((r) => setTimeout(r, 1));
+    await recoverQuestion(deps, ACC, RUN.id, "q1"); // a hosted execute of the same question starts
+    release();
+    const o1 = await m1;
+    const o2 = await meteredCall(deps, req, async () => ({ result: { n: 2 }, cost_usd: null }));
+    const base = `${RUN.id}:q1:byo_search_k`;
+    expect(o1.status).toBe(409);
+    expect(o2.ok && o2.credits_charged).toBe(1);
+    expect(o2.ok && o2.tool_call_id).toBe(`${base}:r2`);
+    expect(store.toolCalls.get(base)!.state).toBe("reversed");
+    expect(creem.balances.get(CA)).toBe(4);
+    expect(store.accounts.get(ACC)!.balance_cached).toBe(4);
+  });
+
+  it("F4: a debit that returns a transaction we already reversed is not charged, and the next key is used", async () => {
+    const { store, creem, deps } = money(5);
+    const base = `${RUN.id}:q1:t1`;
+    const old = await creem.debit(CA, "1", base, base);
+    await creem.reverse(CA, old.id, `rev:${base}`);
+    store.toolCalls.set("legacy", {
+      id: "legacy", run_id: RUN.id, question_id: "q1", kind: "search", credits: 1, keenable_cost_usd: null, state: "reversed",
+      result: { creem_transaction_id: old.id },
+    });
+    const out = await meteredCall(deps, { accountId: ACC, runId: RUN.id, questionId: "q1", toolUseId: "t1", kind: "search", credits: 1, claimToken: null },
+      async () => ({ result: { ok: true }, cost_usd: null }));
+    expect(out.ok && out.credits_charged).toBe(1);
+    expect(out.ok && out.tool_call_id).toBe(`${base}:r2`);
+    expect(store.toolCalls.get(base)!.state).toBe("reversed");
+    expect(creem.balances.get(CA)).toBe(4);
+    expect(store.accounts.get(ACC)!.balance_cached).toBe(4);
+  });
+
+  it("F4: recovery does not touch a row that a new lease holder made again with the same key", async () => {
+    const { store, deps } = money(5);
+    const id = `${RUN.id}:q1:t1`;
+    const row = { id, run_id: RUN.id, question_id: "q1", kind: "search" as const, credits: 1, keenable_cost_usd: null, state: "reserved" as const, result: null };
+    await store.insertToolCall(row, "lease_new");
+    store.accounts.get(ACC)!.balance_cached = 4;
+    // A stale listing of the same key under the old lease.
+    store.listOpenToolCalls = async () => [{ ...row, claim_token: "lease_old" }];
+    await recoverAccount(deps, ACC);
+    expect(store.toolCalls.get(id)?.state).toBe("reserved");
   });
 
   it("F5: one row whose reverse fails does not stop recovery of the other rows, and the balance refreshes", async () => {

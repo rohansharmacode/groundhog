@@ -75,3 +75,5 @@ Run 2026-12-03 from the container against test-api.creem.io only, on a fresh cre
 | Balance | GET /balance | 200 | `req_fb79bbc09b1045cb91ad` | `9` |
 
 PASS. A debit with a used key returns the first transaction with 201 and does not charge again. This is also true after that transaction is reversed: the replay returns the reversed debit and the balance does not change. So a call that must be charged again after a reverse needs a new key (the `:r2` key of section 9). A 201 on a debit does not prove a charge: compare the returned id with ids already reversed.
+
+Second run, same day, account `cca_55O6utB4jsLqUyDFa1j9IR`: the debit replay after a reverse (`req_19f4eeccb0244d79befc`) returns a body equal to the first debit (`req_83a03bee8ba04a79861c`), with `reversal_of: null` and no field that marks it reversed. So the meter cannot see a reversed replay in the CREEM response. It leaves a `reversed` tombstone row for each reversed key and also checks the returned transaction id against its reversed rows (F4).

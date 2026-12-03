@@ -36,7 +36,6 @@ export interface LeakQuestion {
 }
 export interface Leaks {
   set_id: string; ready: boolean; model?: string; frozen_share_id?: string | null; live_share_id?: string | null; as_of?: string;
-  frozen_run_id?: string; live_run_id?: string;
   frozen_brier?: number | null; live_brier?: number | null; market_brier?: number | null; n_scored?: number;
   questions: LeakQuestion[];
   totals?: { frozen_docs: number; frozen_post_cutoff: number; live_docs: number; live_post_cutoff: number };

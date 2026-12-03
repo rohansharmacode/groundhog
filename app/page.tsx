@@ -71,11 +71,7 @@ export default function Home() {
   /** Packs from the last 402 body. The server lists packs only there. */
   const lastPacks = useRef<PaymentRequired["packs"]>([]);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
-  /** The example pair shown to a first time visitor. Not stored in history. */
-  const [example, setExample] = useState(false);
   const [introOpen, setIntroOpen] = useState(true);
-  const firstVisit = useRef(false);
-  const exampleTried = useRef(false);
   const [query, setQuery] = useState("");
   const [keysOpen, setKeysOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -86,7 +82,6 @@ export default function Home() {
     setHistory(h);
     // A checkout return restores its own run.
     if (new URL(window.location.href).searchParams.get("checkout_id")) return;
-    firstVisit.current = h.length === 0;
     try { if (localStorage.getItem("groundhog.intro") === "off") setIntroOpen(false); } catch { /* ignore */ }
     const pick = (m: RunMode) => h.find((e) => e.mode === m && !e.replay);
     const newest = h.find((e) => !e.replay);
@@ -103,22 +98,6 @@ export default function Home() {
       if (newest) { setTab(newest.mode); setMode(newest.mode); }
     })();
   }, []);
-  // First visit: show the latest finished frozen and live pair of this set as an example.
-  useEffect(() => {
-    if (!SET_ID || !firstVisit.current || exampleTried.current) return;
-    exampleTried.current = true;
-    void (async () => {
-      try {
-        const l = await pub.leaks(SET_ID);
-        if (!l.ready || !l.frozen_run_id || !l.live_run_id) return;
-        const [f, v] = await Promise.all([api.getRun(l.frozen_run_id), api.getRun(l.live_run_id)]);
-        prevViews.current.frozen = f; prevViews.current.live = v;
-        let used = false;
-        setViews((p) => { if (p.frozen || p.live) return p; used = true; return { frozen: f, live: v }; });
-        if (used) { setExample(true); setTab("live"); setMode("frozen"); }
-      } catch { /* no example: the intro strip stays */ }
-    })();
-  }, [SET_ID]);
   useEffect(() => { try { localStorage.setItem("groundhog.history", JSON.stringify(history)); } catch { /* ignore */ } }, [history]);
 
   const toast = useCallback((lv: Toast["lv"], title: string, body?: string) => {
@@ -207,7 +186,6 @@ export default function Home() {
     setBusy(true);
     cancelled.current = false;
     const m = resume?.mode ?? mode;
-    if (example && !resume) { setExample(false); setViews({ frozen: null, live: null }); prevViews.current = { frozen: null, live: null }; setSpans({ frozen: {}, live: {} }); }
     setRunM(m);
     if (resume) setMode(m);
     setTab(m);
@@ -414,7 +392,6 @@ export default function Home() {
 
   async function loadRun(e: HistoryEntry) {
     if (busy) return;
-    if (example) { setExample(false); setViews({ frozen: null, live: null }); prevViews.current = { frozen: null, live: null }; }
     try {
       const v = await api.getRun(e.id);
       prevViews.current[e.mode] = v;
@@ -590,7 +567,7 @@ export default function Home() {
             <div className="intro-t">
               <b>Backtest an AI agent on the web as it was on <span className="intro-date">{setLabel(asOf)}</span>.</b>
               <span>Questions resolved after that date, so the agent can not look up the answer. A live-web run of the same agent is the control.</span>
-              {example && <span className="intro-ex">The runs below are an example finished run. Run backtest starts your own.</span>}
+              <a className="lnk intro-ex" href={`/leaks?set=${SET_ID}`}>See a finished frozen and live pair</a>
             </div>
             <button className="btn sm" onClick={() => { setIntroOpen(false); try { localStorage.setItem("groundhog.intro", "off"); } catch { /* ignore */ } }} aria-label="Dismiss">Dismiss</button>
           </div>

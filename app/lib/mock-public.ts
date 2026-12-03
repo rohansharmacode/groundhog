@@ -97,7 +97,6 @@ async function leaks(set: string, model?: string): Promise<Leaks> {
   const sum = (f: (x: (typeof qs)[number]) => number) => qs.reduce((a, x) => a + f(x), 0);
   return {
     set_id: set, ready: true, model: model ?? "claude-haiku-5-5", frozen_share_id: "shr_mock", live_share_id: null, as_of: v.run.as_of,
-    frozen_run_id: "replay_frozen", live_run_id: "replay_live",
     frozen_brier: fv.score?.brier_agent_all ?? null, live_brier: v.score?.brier_agent_all ?? null, market_brier: fv.score?.brier_market ?? null,
     n_scored: fv.score?.n_all,
     questions: qs,

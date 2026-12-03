@@ -201,8 +201,7 @@ describe("B. GET /v1/leaks", () => {
     const r = await getLeaks(get(`/v1/leaks?set=${SET}`), deps([frozen, live], [], { sourceRows: async (id) => rowsFor(id) }));
     const body = await r.json();
     expect(body).toMatchObject({ ready: true, model: "claude-haiku-5-5", frozen_share_id: null, live_share_id: null });
-    expect(body.frozen_run_id).toBe(frozen.id);
-    expect(body.live_run_id).toBe(live.id);
+    expect(JSON.stringify(body)).not.toContain("run_");
     const q1 = body.questions[0];
     expect(q1).toMatchObject({ question_id: "q1", frozen_docs: 2, frozen_post_cutoff: 1, live_docs: 6, live_post_cutoff: 5 });
     expect(q1.top_live_leaks.map((d: { url: string }) => d.url)).toEqual(["https://l.com/a", "https://l.com/b", "https://l.com/c"]);

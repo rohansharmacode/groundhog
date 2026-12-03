@@ -1256,7 +1256,7 @@ button.lkq-r:not(:disabled):hover { background: var(--panel-2); }
 .intro-t { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 13px; color: var(--text-2); }
 .intro-t b { font-weight: 500; color: var(--text); }
 .intro-date { font-family: var(--serif); font-size: 17px; }
-.intro-ex { font: 500 11px var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-3); }
+.intro-ex { font: 500 11px var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--accent); }
 .intro .btn { margin-left: auto; flex: none; }
 
 /* Phone: nothing widens the page; leaked bars stay readable */

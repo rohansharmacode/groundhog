@@ -403,7 +403,7 @@ export async function getLeaks(req: Request, deps: FeatureDeps): Promise<Respons
   return Response.json({
     set_id: setId, ready: true, model: pair.live.model,
     frozen_share_id: pair.frozen.share_id ?? null, live_share_id: pair.live.share_id ?? null,
-    as_of: pair.frozen.as_of, frozen_run_id: pair.frozen.id, live_run_id: pair.live.id,
+    as_of: pair.frozen.as_of,
     frozen_brier: fS.n_all ? fS.brier_agent_all : null,
     live_brier: lS.n_all ? lS.brier_agent_all : null,
     // Market Brier over the questions that have a market price and a frozen forecast.

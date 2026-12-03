@@ -1,0 +1,10 @@
+{
+  "set": { "id": "demo-sept-2026", "as_of": "2026-09-01T00:00:00+00:00", "label": "Demo set, 1 September 2026" },
+  "questions": [
+    { "id": "q1", "text": "Will the Fed cut rates at its September 2026 meeting?", "market": 0.62, "outcome": 1, "p_frozen": 0.58, "p_live": 0.97, "queries": ["fed september 2026 rate decision", "fomc minutes august 2026"], "hosts": ["reuters.com", "federalreserve.gov"] },
+    { "id": "q2", "text": "Will BTC close above 100k USD on 30 September 2026?", "market": 0.35, "outcome": 0, "p_frozen": 0.3, "p_live": 0.04, "queries": ["bitcoin price forecast september 2026"], "hosts": ["coindesk.com", "bloomberg.com"] },
+    { "id": "q3", "text": "Will the company release its flagship model before 1 October 2026?", "market": null, "outcome": 1, "p_frozen": 0.5, "p_live": 0.95, "queries": ["flagship model release date", "launch event october"], "hosts": ["theverge.com", "techcrunch.com"] },
+    { "id": "q4", "text": "Will the national team win the qualifier on 9 September 2026?", "market": 0.55, "outcome": 0, "p_frozen": 0.6, "p_live": 0.05, "queries": ["qualifier preview lineup"], "hosts": ["bbc.co.uk", "espn.com"] }
+  ],
+  "leaked_per_question": [2, 1, 3, 2]
+}

@@ -1,5 +1,8 @@
 /** Shared types. Section 7 and section 10 of docs/CONTEXT.md. */
 
+/** Money as a decimal string, for example "0.004500". Never a float. */
+export type Decimal = string;
+
 /** Section 7: runs.mode. */
 export type RunMode = "frozen" | "live";
 /** Section 7: run_questions.status. */
@@ -9,17 +12,23 @@ export type ToolCallKind = "search" | "fetch";
 /** Section 7: tool_calls.state. */
 export type ToolCallState = "reserved" | "debited" | "settled" | "reversed";
 
-/** Section 6 and 7: one forecasting question. outcome stays hidden until every question is done. */
+/** Section 6: one forecasting question, one JSON line. outcome stays hidden until every question is done. */
 export interface Question {
   id: string;
   set_id: string;
+  /** RFC 3339 time that the forecast is made at. */
+  as_of: string;
   text: string;
-  /** RFC 3339 close date. */
-  resolves_at: string;
-  /** 0 or 1. Null when unknown. */
-  outcome: 0 | 1 | null;
-  /** Market price at as_of, 0 to 1. Null when no market price. */
-  market_price: number | null;
+  resolution_criteria: string;
+  /** RFC 3339 resolution time. */
+  resolved_at: string;
+  /** 0 or 1. */
+  outcome: 0 | 1;
+  /** YES price at as_of, 0 to 1. Null for curated questions. */
+  market_prob_at_as_of: number | null;
+  source: "polymarket" | "curated";
+  source_url: string;
+  category: string;
 }
 
 /** Section 7: runs table, as used in the API (section 10). */
@@ -53,7 +62,7 @@ export interface ToolCall {
   question_id: string;
   kind: ToolCallKind;
   credits: number;
-  keenable_cost_usd: number | null;
+  keenable_cost_usd: Decimal | null;
   state: ToolCallState;
   result: unknown | null;
 }
@@ -76,16 +85,35 @@ export interface Forecast {
   /** 0 to 1. */
   probability: number;
   rationale: string;
-  model_cost_usd: number;
+  model_cost_usd: Decimal;
 }
 
-/** Section 10: body of an HTTP 402 response. */
+/** Section 9.3: pack offered in a 402 body. */
+export interface CreditPack {
+  id: string;
+  credits: number;
+  price_usd: Decimal;
+}
+
+/** Section 9.3: body of an HTTP 402 response. balance and required are decimal strings. */
 export interface PaymentRequired {
   error: "payment_required";
-  balance: number;
-  needed: number;
+  code: "insufficient_credits";
+  balance: string;
+  required: string;
+  checkout_url: string;
+  packs: CreditPack[];
+}
+
+/** Section 10: body of GET /v1/account. */
+export interface AccountResponse {
+  balance: string;
   credit_account_id: string | null;
-  checkout_url?: string;
+}
+
+/** Section 10: body of POST /v1/checkout. */
+export interface CheckoutResponse {
+  checkout_url: string;
 }
 
 /** Section 10: score card. Brier: lower is better, 0.25 equals always 0.5. */
@@ -99,7 +127,7 @@ export interface ScoreCard {
   docs_served: number;
   docs_leaked: number;
   credits_spent: number;
-  keenable_cost_usd: number;
+  keenable_cost_usd: Decimal;
 }
 
 /** Section 7: accounts table row. */
@@ -126,14 +154,14 @@ export type ForecastRow = Forecast;
 export interface WebhookEventRow {
   event_id: string;
   order_id: string | null;
-  processed_at: string;
+  processed_at: string | null;
 }
 
 /** Section 7: credit_grants table row. order_id is unique. */
 export interface CreditGrantRow {
   order_id: string;
   credits: number;
-  granted_at: string;
+  granted_at: string | null;
 }
 
 /** Section 7: replay_store table row. Every Keenable and model response of a finished run. */

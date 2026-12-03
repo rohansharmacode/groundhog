@@ -60,14 +60,14 @@ CREATE TABLE IF NOT EXISTS forecasts (
 CREATE TABLE IF NOT EXISTS webhook_events (
   event_id text NOT NULL,
   order_id text,
-  processed_at timestamptz NOT NULL DEFAULT now(),
+  processed_at timestamptz,
   CONSTRAINT webhook_events_event_id_key UNIQUE (event_id)
 );
 
 CREATE TABLE IF NOT EXISTS credit_grants (
   order_id text NOT NULL,
   credits integer NOT NULL,
-  granted_at timestamptz NOT NULL DEFAULT now(),
+  granted_at timestamptz,
   CONSTRAINT credit_grants_order_id_key UNIQUE (order_id)
 );
 

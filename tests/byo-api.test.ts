@@ -140,6 +140,22 @@ describe("bring-your-own routes (section 10)", () => {
     expect(t.balance()).toBe(3);
   });
 
+  it("returns 409 run_not_frozen for a control run, before any meter call", async () => {
+    const t = setup(5);
+    const control: Run = { ...RUN, id: "run_c", mode: "live" };
+    const getRun = t.deps.runner.db.getRun;
+    t.deps.runner.db.getRun = async (id) => (id === control.id ? control : getRun(id));
+    const s = await frozenSearch(post({ run_id: control.id, query: "x" }), t.deps);
+    expect(s.status).toBe(409);
+    expect(await s.json()).toEqual({ error: "run_not_frozen" });
+    const f = await frozenFetch(post({ run_id: control.id, urls: ["https://a.test/"] }), t.deps);
+    expect(f.status).toBe(409);
+    expect(await f.json()).toEqual({ error: "run_not_frozen" });
+    expect(t.calls).toHaveLength(0);
+    expect(t.store.toolCalls.size).toBe(0);
+    expect(t.balance()).toBe(5);
+  });
+
   it("rejects a URL as query and a blocked host", async () => {
     const t = setup(5);
     expect((await frozenSearch(post({ run_id: RUN.id, query: "https://a.test/" }), t.deps)).status).toBe(400);

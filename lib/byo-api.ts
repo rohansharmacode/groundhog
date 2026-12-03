@@ -83,6 +83,8 @@ async function prepare(
 ): Promise<Prepared | Response> {
   const run = await ownedRun(deps, accountId, body.run_id);
   if (!run) return notFound();
+  // Before any meter call: the frozen routes serve frozen runs only.
+  if (run.mode !== "frozen") return Response.json({ error: "run_not_frozen" }, { status: 409 });
   let questionId = BYO_QUESTION_ID;
   if (body.question_id !== undefined) {
     if (typeof body.question_id !== "string" || !ID_RE.test(body.question_id)) return bad("invalid_question_id");

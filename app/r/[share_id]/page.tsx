@@ -58,7 +58,7 @@ export default function ReportPage({ params }: { params: Promise<{ share_id: str
             <section className="card run-card">
               <div className="metrics">
                 <div className={`metric ${trusted ? "good" : s ? "bad" : ""}`}><div className="m-k">Brier, all questions</div><div className="m-v num">{f3(s?.brier_agent_all)}</div><div className="m-s">{s ? (trusted ? "Lower is better. 0.250 is always 50%." : "Not trusted. See the flags above.") : "Shows when every question is done."}</div></div>
-                <div className="metric"><div className="m-k">Agent on market questions</div><div className="m-v num">{f3(s?.brier_agent_market_subset)}</div><div className="m-s">{s ? `${s.n_market} questions with a market price` : "–"}</div></div>
+                <div className="metric"><div className="m-k" title="Agent Brier score on only the questions that have a market price">Agent, priced only</div><div className="m-v num">{f3(s?.brier_agent_market_subset)}</div><div className="m-s">{s ? `${s.n_market} questions with a market price` : "–"}</div></div>
                 <div className="metric"><div className="m-k">Market</div><div className="m-v num">{f3(s?.brier_market)}</div><div className="m-s">{s ? `Agent closer on ${s.beat_market_count} of ${s.n_market}` : "–"}</div></div>
                 <div className={`metric ${leaked ? "bad" : ""}`}><div className="m-k">Pages after the cutoff</div><div className="m-v num">{leaked}<span className="dim">/{served}</span></div><div className="m-s">{leaked ? "These pages could show the answer." : "None."}</div></div>
               </div>

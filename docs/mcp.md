@@ -28,7 +28,7 @@ claude mcp add --transport http groundhog https://groundhog-green.vercel.app/api
 
 | Tool | Input | Result |
 | --- | --- | --- |
-| create_run | set (optional) | run_id, as_of, questions (public fields) |
+| create_run | set (optional), model (optional: claude-haiku-5-5 default, claude-sonnet-5-5, claude-opus-5-5) | run_id, as_of, questions (public fields) |
 | frozen_search | run_id, query, question_id (optional) | results, credits_charged |
 | frozen_fetch | run_id, urls (1 to 3), question_id (optional) | pages, credits_charged |
 | submit_forecast | run_id, question_id, probability (0.01 to 0.99), rationale (optional) | forecast |

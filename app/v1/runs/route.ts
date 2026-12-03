@@ -1,4 +1,4 @@
-import { DEFAULT_RUNNER_MODEL } from "../../../lib/anthropic-model";
+import { invalidModel } from "../../../lib/models";
 import { accountFromRequest, unauthorized } from "../../../lib/auth";
 import { pgStore } from "../../../lib/db";
 import { CreateRunError, createRunFromSet } from "../../../lib/run-create";
@@ -27,15 +27,13 @@ export async function POST(req: Request): Promise<Response> {
     const setId = typeof body.set_id === "string" ? body.set_id : "";
     const mode = body.mode;
     if (mode !== "frozen" && mode !== "live") return bad("invalid_mode");
-    // A stub run is always labelled "stub", so it is never shown as a real model run.
-    const model = process.env.GROUNDHOG_MODEL_STUB === "1" ? "stub" : body.model === undefined ? DEFAULT_RUNNER_MODEL : body.model;
-    if (typeof model !== "string" || !/^[a-z0-9.-]{1,64}$/.test(model)) return bad("invalid_model");
 
     let run: Run;
     try {
-      ({ run } = await createRunFromSet(account.id, setId, mode, model));
+      ({ run } = await createRunFromSet(account.id, setId, mode, body.model));
     } catch (e) {
       if (e instanceof CreateRunError) {
+        if (e.code === "invalid_model") return invalidModel();
         if (e.code === "set_mixed_as_of") return Response.json({ error: "set_mixed_as_of" }, { status: 500 });
         return bad(e.code);
       }

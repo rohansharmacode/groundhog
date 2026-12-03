@@ -1,11 +1,12 @@
 /** Shared run creation for POST /v1/runs and the MCP create_run tool. as_of comes from the set only. */
 import { randomUUID } from "node:crypto";
 import { isContaminated } from "./guard";
+import { parseModel, runModel } from "./models";
 import { defaultMeterDeps, recoverAccount } from "./meter";
 import { insertRun, questionSet } from "./runner-db";
 import type { Question, Run } from "./types";
 
-export type CreateRunErrorCode = "unknown_set" | "empty_set" | "set_mixed_as_of";
+export type CreateRunErrorCode = "unknown_set" | "empty_set" | "set_mixed_as_of" | "invalid_model";
 export class CreateRunError extends Error {
   constructor(public code: CreateRunErrorCode) {
     super(code);
@@ -16,8 +17,12 @@ export async function createRunFromSet(
   accountId: string,
   setId: string,
   mode: Run["mode"],
-  model: string,
+  requestedModel: unknown,
 ): Promise<{ run: Run; questions: Question[] }> {
+  // docs/api-v2.md A: model from the allow-list only, checked before any DB call.
+  const allowed = parseModel(requestedModel);
+  if (allowed === null) throw new CreateRunError("invalid_model");
+  const model = runModel(allowed);
   let questions: Question[];
   try {
     questions = await questionSet(setId);

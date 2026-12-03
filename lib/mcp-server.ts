@@ -6,6 +6,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
 import { frozenFetch, frozenSearch, submitForecast, type ByoDeps } from "./byo-api";
+import { ALLOWED_MODELS } from "./models";
 import { toPublicQuestion, type PublicQuestion } from "./questions";
 import type { Question, Run } from "./types";
 
@@ -16,7 +17,7 @@ export interface McpDeps {
   /** Section 10 auth. Null means 401. */
   authenticate(req: Request): Promise<{ id: string } | null>;
   /** Creates a frozen run from a set. as_of comes from the set. Throws Error("unknown_set") for a bad set. */
-  createRun(accountId: string, setId: string): Promise<{ run: Run; questions: Question[] }>;
+  createRun(accountId: string, setId: string, model?: string): Promise<{ run: Run; questions: Question[] }>;
   /** Run view of an owned run, or null. Outcomes stay hidden until the run is done (buildRunView). */
   getRunView(accountId: string, runId: string): Promise<unknown | null>;
   getBalance(accountId: string): Promise<{ balance: string }>;
@@ -59,15 +60,18 @@ export function buildMcpServer(deps: McpDeps, account: { id: string }, authoriza
     "create_run",
     {
       description: "Start a frozen run on a question set. The date as_of comes from the set. Returns run_id, as_of and the public questions.",
-      inputSchema: { set: z.string().optional().describe(`Question set id. Default ${DEFAULT_SET_ID}.`) },
+      inputSchema: {
+        set: z.string().optional().describe(`Question set id. Default ${DEFAULT_SET_ID}.`),
+        model: z.string().optional().describe(`Runner model. One of ${ALLOWED_MODELS.join(", ")}. Default ${ALLOWED_MODELS[0]}.`),
+      },
     },
-    async ({ set }) => {
+    async ({ set, model }) => {
       try {
-        const { run, questions } = await deps.createRun(account.id, set ?? DEFAULT_SET_ID);
+        const { run, questions } = await deps.createRun(account.id, set ?? DEFAULT_SET_ID, model);
         const qs: PublicQuestion[] = questions.map(toPublicQuestion);
         return ok({ run_id: run.id, as_of: run.as_of, mode: run.mode, questions: qs });
       } catch (e) {
-        return fail({ error: e instanceof Error && (e.message === "unknown_set" || e.message === "empty_set" || e.message === "set_mixed_as_of") ? e.message : "create_run_failed" });
+        return fail({ error: e instanceof Error && ["unknown_set", "empty_set", "set_mixed_as_of", "invalid_model"].includes(e.message) ? e.message : "create_run_failed" });
       }
     },
   );

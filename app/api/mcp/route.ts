@@ -1,4 +1,3 @@
-import { DEFAULT_RUNNER_MODEL } from "../../../lib/anthropic-model";
 import { accountFromRequest } from "../../../lib/auth";
 import { pgStore } from "../../../lib/db";
 import { isValidId } from "../../../lib/guard";
@@ -16,8 +15,7 @@ function liveDeps(): McpDeps {
   return {
     byo: { runner: getRunnerDeps() },
     authenticate: (r) => accountFromRequest(r, pgStore),
-    async createRun(accountId, setId) {
-      const model = process.env.GROUNDHOG_MODEL_STUB === "1" ? "stub" : DEFAULT_RUNNER_MODEL;
+    async createRun(accountId, setId, model) {
       return createRunFromSet(accountId, setId, "frozen", model);
     },
     async getRunView(accountId, runId) {

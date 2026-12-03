@@ -201,13 +201,25 @@ describe("B. GET /v1/leaks", () => {
     const r = await getLeaks(get(`/v1/leaks?set=${SET}`), deps([frozen, live], [], { sourceRows: async (id) => rowsFor(id) }));
     const body = await r.json();
     expect(body).toMatchObject({ ready: true, model: "claude-haiku-5-5", frozen_share_id: null, live_share_id: null });
-    expect(JSON.stringify(body)).not.toContain("run_");
+    expect(body.frozen_run_id).toBe(frozen.id);
+    expect(body.live_run_id).toBe(live.id);
+    expect(body.frozen_run_id).toBe(frozen.id);
+    expect(body.live_run_id).toBe(live.id);
     const q1 = body.questions[0];
     expect(q1).toMatchObject({ question_id: "q1", frozen_docs: 2, frozen_post_cutoff: 1, live_docs: 6, live_post_cutoff: 5 });
     expect(q1.top_live_leaks.map((d: { url: string }) => d.url)).toEqual(["https://l.com/a", "https://l.com/b", "https://l.com/c"]);
     expect(q1.top_live_leaks[0].times_served).toBe(2);
     expect(q1.top_live_leaks[0]).not.toHaveProperty("query");
     expect(body.totals).toEqual({ frozen_docs: 2, frozen_post_cutoff: 1, live_docs: 7, live_post_cutoff: 6 });
+  });
+  it("returns Brier scores and per question forecasts for the pair", async () => {
+    const fcs = [fc(frozen.id, "q1", 0.5), fc(frozen.id, "q2", 0.5), fc(live.id, "q1", 0.9), fc(live.id, "q2", 0.1)];
+    const body = await (await getLeaks(get(`/v1/leaks?set=${SET}`), deps([frozen, live], fcs, { sourceRows: async (id) => rowsFor(id) }))).json();
+    expect(body.frozen_brier).toBeCloseTo(0.25);
+    expect(body.live_brier).toBeCloseTo(0.01);
+    expect(body.market_brier).toBeCloseTo((0.16 + 0.09) / 2);
+    expect(body.n_scored).toBe(2);
+    expect(body.questions[0]).toMatchObject({ outcome: 1, market_prob: 0.6, frozen_prob: 0.5, live_prob: 0.9 });
   });
   it("rejects a model outside the allow-list and a missing set", async () => {
     expect((await getLeaks(get(`/v1/leaks?set=${SET}&model=gpt`), deps([]))).status).toBe(400);

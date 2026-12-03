@@ -17,6 +17,7 @@ export function Wall({ qs, mode, asOf }: { qs: QuestionView[]; mode: RunMode; as
   })();
   const before = qs.reduce((s, q) => s + Math.max(0, q.docs_served - q.docs_leaked), 0);
   const after = qs.reduce((s, q) => s + q.docs_leaked, 0);
+  const pg = (n: number) => (n === 1 ? "page" : "pages");
   const h = hover ? qs.find((q) => q.question_id === hover) : null;
 
   return (
@@ -49,13 +50,13 @@ export function Wall({ qs, mode, asOf }: { qs: QuestionView[]; mode: RunMode; as
       </div>
       <p className="wall-read">
         {h ? (
-          <>{h.text} <b>{h.docs_served - h.docs_leaked}</b> pages from before the cutoff, <b className="after">{h.docs_leaked}</b> from after.</>
+          <>{h.text} <b>{h.docs_served - h.docs_leaked}</b> {pg(h.docs_served - h.docs_leaked)} from before the cutoff, <b className="after">{h.docs_leaked}</b> from after.</>
         ) : before + after === 0 ? (
           <>Every page the agent reads lands here. Pages from after the cutoff fall on the right of the line.</>
         ) : mode === "frozen" ? (
-          <><b>{before}</b> pages served from before the cutoff. {after > 0 ? <><b className="after">{after}</b> from after it blocked.</> : <>Nothing from after it got through.</>}</>
+          <><b>{before}</b> {pg(before)} served from before the cutoff. {after > 0 ? <><b className="after">{after}</b> from after it blocked.</> : <>Nothing from after it got through.</>}</>
         ) : (
-          <><b>{before}</b> pages from before the cutoff. <b className="after">{after}</b> from after it reached the agent.</>
+          <><b>{before}</b> {pg(before)} from before the cutoff. <b className="after">{after}</b> from after it reached the agent.</>
         )}
       </p>
     </div>

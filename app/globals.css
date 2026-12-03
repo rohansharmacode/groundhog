@@ -1114,7 +1114,7 @@ body { background: var(--bg); }
 /* Leaks */
 .lk-kpis { margin: 14px 18px 18px; }
 .lkq { padding: 8px 18px 14px; }
-.lkq-r { display: grid; grid-template-columns: 30px minmax(0, 1fr) minmax(120px, 190px) minmax(120px, 190px) 54px; gap: 14px; align-items: center; width: 100%; padding: 10px 0; border: 0; border-bottom: 1px solid var(--line); background: none; text-align: left; font-size: 13px; color: var(--text); }
+.lkq-r { display: grid; grid-template-columns: 30px minmax(0, 1fr) 52px 52px 60px minmax(96px, 150px) minmax(96px, 150px) 48px; gap: 12px; align-items: center; width: 100%; padding: 10px 0; border: 0; border-bottom: 1px solid var(--line); background: none; text-align: left; font-size: 13px; color: var(--text); }
 button.lkq-r { cursor: pointer; }
 button.lkq-r:disabled { cursor: default; }
 button.lkq-r:not(:disabled):hover { background: var(--panel-2); }
@@ -1239,3 +1239,33 @@ button.lkq-r:not(:disabled):hover { background: var(--panel-2); }
 .rep-cols { grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr); }
 .roll-tbl .pbar .track { display: block; width: 100%; }
 .roll-tbl .pbar .fill { display: block; }
+
+/* Leaks: headline sentence, forecast columns */
+.lk-say { margin: 0 18px 16px; }
+.lkq-f { text-align: right; }
+.lkq-top { margin-left: 8px; }
+.lkq-docs li.lkq-fc { display: block; font: 500 11px var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-3); }
+@media (min-width: 641px) { .lkq-docs li.lkq-fc { display: none; } }
+@media (max-width: 640px) {
+  .lkq-r > .lkq-f { display: none; }
+  .lkq-q { white-space: normal; }
+}
+
+/* Console intro strip */
+.intro { display: flex; align-items: center; gap: 16px; padding: 10px 14px; border: 1px solid var(--line); border-left: 2px solid var(--accent); }
+.intro-t { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 13px; color: var(--text-2); }
+.intro-t b { font-weight: 500; color: var(--text); }
+.intro-date { font-family: var(--serif); font-size: 17px; }
+.intro-ex { font: 500 11px var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-3); }
+.intro .btn { margin-left: auto; flex: none; }
+
+/* Phone: nothing widens the page; leaked bars stay readable */
+.page, .app { max-width: 100%; overflow-x: clip; }
+.wall-field { overflow: hidden; }
+.wall-side { min-width: 0; }
+.site-nav > * { flex: none; }
+.site-nav .spacer { display: none; }
+@media (max-width: 640px) {
+  .wall.live .after i { background: #ff6f5e; }
+  .wall.frozen .after i { outline-color: #ff6f5e; }
+}

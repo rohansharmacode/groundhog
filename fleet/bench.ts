@@ -153,7 +153,7 @@ const CHUNK = 3 * 1024 * 1024;
 
 async function prepare(stamp: string): Promise<PrepareResult> {
   const t0 = Date.now();
-  const dirty = execFileSync("git", ["status", "--porcelain", "--", "fleet", "lib", "data", "package.json", "pnpm-lock.yaml"], { encoding: "utf8" }).trim();
+  const dirty = execFileSync("git", ["status", "--porcelain", "--", "fleet", ":(exclude)fleet/results", "lib", "data", "package.json", "pnpm-lock.yaml"], { encoding: "utf8" }).trim();
   if (dirty) log("warning: fleet/, lib/, data/ or package files have changes that are not committed. The sandbox gets HEAD only.");
   const archive = execFileSync("git", ["archive", "--format=tar.gz", "HEAD", "--", ...ARCHIVE_PATHS], { maxBuffer: 256 * 1024 * 1024 });
   const head = execFileSync("git", ["rev-parse", "--short", "HEAD"], { encoding: "utf8" }).trim();
@@ -255,6 +255,8 @@ interface PhaseResult {
   start_latency_s: { min: number; median: number; max: number };
   all_ready_s: number;
   workload_s: number;
+  /** First item start to last item end, from the worker clocks: the compute without boat overhead. */
+  item_span_s: number;
   end_to_end_s: number;
   vm_seconds: number;
   vm_cost_usd: number;
@@ -283,7 +285,7 @@ async function runSlice(id: string, slice: WorkItem[], concurrency: number): Pro
     cwd: REPO_DIR,
     env: secretsEnv(),
   });
-  const st = await client.waitCommand(id, pid, { pollMs: 2000, timeoutMs: 4 * 3600_000 });
+  const st = await client.waitCommand(id, pid, { pollMs: 1000, timeoutMs: 4 * 3600_000 });
   if (st.exitCode !== 0) throw new Error(`worker exit ${st.exitCode}: ${st.stderr.slice(-400)}`);
   return JSON.parse(await client.readFile(id, `${REPO_DIR}/fleet/.work/out.json`)) as WorkerOutput;
 }
@@ -349,6 +351,7 @@ async function runPhase(label: string, snapshot: string, slices: WorkItem[][], c
       : { min: 0, median: 0, max: 0 },
     all_ready_s: readyAt.length ? sec(Math.max(...readyAt) - t0) : 0,
     workload_s: Number.isFinite(firstDispatch) ? sec(lastDone - firstDispatch) : 0,
+    item_span_s: results.length ? sec(Math.max(...results.map((x) => x.end_ms)) - Math.min(...results.map((x) => x.start_ms))) : 0,
     end_to_end_s: sec(lastDone - t0),
     vm_seconds: Math.round(vmSeconds),
     vm_cost_usd: vmCostUsd(vmSeconds, BOAT_USD_PER_HOUR[flags.type]),
@@ -360,7 +363,7 @@ async function runPhase(label: string, snapshot: string, slices: WorkItem[][], c
     brier: brierTable(results),
     results,
   };
-  log(`${label}: end-to-end ${r.end_to_end_s} s, workload ${r.workload_s} s, all ready ${r.all_ready_s} s, ${r.errors} errors, ${r.vm_seconds} VM-s`);
+  log(`${label}: end-to-end ${r.end_to_end_s} s, workload ${r.workload_s} s, item span ${r.item_span_s} s, all ready ${r.all_ready_s} s, ${r.errors} errors, ${r.vm_seconds} VM-s`);
   return r;
 }
 
@@ -384,15 +387,15 @@ function markdown(res: Record<string, unknown>, phases: PhaseResult[], prep: Pre
     L.push(`Prepare (once, not in the phase times): ${prep.total_s} s total. Sandbox ready ${prep.sandbox_ready_s} s, upload ${prep.upload_s} s (${(prep.archive_bytes / 1e6).toFixed(2)} MB), pnpm install ${prep.install_s} s, saved snapshot ${prep.snapshot_s} s.`);
     L.push("");
   }
-  L.push("| Setup | VMs | Conc./VM | Items | Errors | All ready s | Workload s | End-to-end s | Speedup vs A | Speedup vs B | VM-seconds | VM cost USD | Model cost USD | Keenable USD |");
-  L.push("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+  L.push("| Setup | VMs | Conc./VM | Items | Errors | All ready s | Item span s | Workload s | End-to-end s | Speedup vs A | Speedup vs B | VM-seconds | VM cost USD | Model cost USD | Keenable USD |");
+  L.push("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
   for (const p of phases) {
     L.push(
-      `| ${p.label}${stub ? " (stub)" : ""} | ${p.sandboxes} | ${p.concurrency} | ${p.items} | ${p.errors} | ${p.all_ready_s} | ${p.workload_s} | ${p.end_to_end_s} | ${ratio(a?.end_to_end_s, p.end_to_end_s) ?? "-"} | ${ratio(b?.end_to_end_s, p.end_to_end_s) ?? "-"} | ${p.vm_seconds} | ${p.vm_cost_usd.toFixed(4)} | ${p.model_cost_usd} | ${p.keenable_cost_usd} |`,
+      `| ${p.label}${stub ? " (stub)" : ""} | ${p.sandboxes} | ${p.concurrency} | ${p.items} | ${p.errors} | ${p.all_ready_s} | ${p.item_span_s} | ${p.workload_s} | ${p.end_to_end_s} | ${ratio(a?.end_to_end_s, p.end_to_end_s) ?? "-"} | ${ratio(b?.end_to_end_s, p.end_to_end_s) ?? "-"} | ${p.vm_seconds} | ${p.vm_cost_usd.toFixed(4)} | ${p.model_cost_usd} | ${p.keenable_cost_usd} |`,
     );
   }
   L.push("");
-  L.push("End-to-end includes the sandbox starts from the saved snapshot. Workload is first dispatch to last result. Speedups use end-to-end. VM cost is VM-seconds at the list price; plan-included hours can make the bill lower.");
+  L.push("End-to-end includes the sandbox starts from the saved snapshot. Workload is first dispatch to last result (slice upload, tsx start, polling, result read). Item span is first question start to last question end on the worker clocks. Speedups use end-to-end. VM cost is VM-seconds at the list price; plan-included hours can make the bill lower.");
   L.push("");
   for (const p of phases) {
     L.push(`Start latency ${p.label}: min ${p.start_latency_s.min} s, median ${p.start_latency_s.median} s, max ${p.start_latency_s.max} s.`);

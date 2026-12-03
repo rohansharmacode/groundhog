@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { DEFAULT_RUNNER_MODEL } from "../../../lib/anthropic-model";
+import { STUB_MODEL_ID } from "../../../lib/anthropic-model";
+import { invalidModel, parseModel } from "../../../lib/features-api";
 import { accountFromRequest, unauthorized } from "../../../lib/auth";
 import { pgStore } from "../../../lib/db";
 import { isContaminated } from "../../../lib/guard";
@@ -30,9 +31,10 @@ export async function POST(req: Request): Promise<Response> {
     const setId = typeof body.set_id === "string" ? body.set_id : "";
     const mode = body.mode;
     if (mode !== "frozen" && mode !== "live") return bad("invalid_mode");
-    // A stub run is always labelled "stub", so it is never shown as a real model run.
-    const model = process.env.GROUNDHOG_MODEL_STUB === "1" ? "stub" : body.model === undefined ? DEFAULT_RUNNER_MODEL : body.model;
-    if (typeof model !== "string" || !/^[a-z0-9.-]{1,64}$/.test(model)) return bad("invalid_model");
+    // docs/api-v2.md A: model from the allow-list only. A stub run is always labelled "stub", never a real model run.
+    const requested = parseModel(body.model);
+    if (requested === null) return invalidModel();
+    const model = process.env.GROUNDHOG_MODEL_STUB === "1" ? STUB_MODEL_ID : requested;
 
     let questions: Question[];
     try {

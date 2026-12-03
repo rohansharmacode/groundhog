@@ -95,3 +95,12 @@ ALTER TABLE run_questions ADD COLUMN IF NOT EXISTS claim_token text;
 ALTER TABLE tool_calls ADD COLUMN IF NOT EXISTS claim_token text;
 -- Age of a reserved row, for the balance refresh (lib/db.ts setBalance).
 ALTER TABLE tool_calls ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();
+
+-- API v2 (docs/api-v2.md). Run creation time, for the "latest" leaderboard entry and the leak pair.
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();
+-- Rate limit of POST /v1/keys: 5 per IP per hour. The IP is stored as a SHA-256 hash only.
+CREATE TABLE IF NOT EXISTS key_requests (
+  ip_hash text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS key_requests_ip_time ON key_requests (ip_hash, created_at);

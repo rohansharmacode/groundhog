@@ -21,9 +21,9 @@ export function Timeline({ qs, spans, start, now, marks }: { qs: QuestionView[];
         {ticks.map((t, i) => <span key={i} style={{ left: `${pos(t)}%` }}>{dur(t - start)}</span>)}
       </div>
       <div className="tl-body">
-        {ticks.map((t, i) => <div key={i} className="tl-grid" style={{ left: `${pos(t)}%` }} />)}
+        {ticks.map((t, i) => <div key={i} className="tl-grid" style={{ left: `calc(52px + (100% - 52px) * ${pos(t) / 100})` }} />)}
         {marks.filter((m) => m.kind !== "start" && m.t >= start).map((m, i) => (
-          <div key={i} className={`tl-mark ${m.kind}`} style={{ left: `${pos(m.t)}%` }} title={m.kind === "pause" ? "402 payment required" : "credits granted"} />
+          <div key={i} className={`tl-mark ${m.kind}`} style={{ left: `calc(52px + (100% - 52px) * ${Math.min(100, pos(m.t)) / 100})` }} title={m.kind === "pause" ? "402 payment required" : "credits granted"} />
         ))}
         {qs.map((q) => {
           const sp = spans[q.question_id];

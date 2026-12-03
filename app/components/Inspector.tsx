@@ -1,4 +1,5 @@
 "use client";
+import { Glyph } from "./Glyph";
 import type { QuestionView } from "../lib/api";
 import { brier, dur, f3, pct } from "../lib/format";
 import type { Span } from "./Timeline";
@@ -27,7 +28,7 @@ export function Inspector({ q, idx, total, other, otherLabel, span, now, onStep 
     <div className="insp" key={q.question_id}>
       <div className="insp-nav">
         <span className="num dim">{String(idx + 1).padStart(2, "0")} of {total}</span>
-        <span className={`dot ${q.status}`} /><span className="dim">{STATUS[q.status]}</span>
+        <span className={`stat st-${q.status}`}><Glyph kind={q.status} />{STATUS[q.status]}</span>
         {span && <span className="num dim">{dur((span.e ?? now) - span.s)}</span>}
         <span className="spacer" />
         <button className="btn ghost" onClick={() => onStep(-1)} title="Previous (k)">Prev</button>

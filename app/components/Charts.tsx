@@ -5,54 +5,80 @@ import { brier, clock, f3, pct } from "../lib/format";
 
 const W = 640;
 
-/** Strip plot: one row per question on a 0 to 1 axis. Agent forecast (accent dot), market price (gray tick), outcome (ring) after reveal. */
-export function ForecastChart({ qs }: { qs: QuestionView[] }) {
+/** Strip plot: one row per question on a 0 to 1 axis. A gradient beam runs from the market price to the agent forecast.
+ *  The outcome diamond glows green when the agent was closer than the market, red when it was further. A faint ring shows the other web. */
+export function ForecastChart({ qs, other, mode }: { qs: QuestionView[]; other?: QuestionView[]; mode: "frozen" | "live" }) {
   const [hover, setHover] = useState<number | null>(null);
-  const L = 44, R = 16, T = 8, rowH = 22;
-  const H = T + Math.max(1, qs.length) * rowH + 26;
+  const L = 40, R = 18, T = 10, rowH = 26;
+  const H = T + Math.max(1, qs.length) * rowH + 24;
   const x = (p: number) => L + p * (W - L - R);
   const h = hover !== null ? qs[hover] : null;
+  const ghost = new Map((other ?? []).map((q) => [q.question_id, q.probability]));
+  const agentCol = mode === "frozen" ? "var(--accent)" : "#f472b6";
 
   return (
-    <div className="chart">
+    <div className="chart fc">
       <div className="legend">
-        <span><i style={{ background: "var(--accent)" }} />agent</span>
-        <span><i style={{ background: "transparent", border: "2px solid var(--text-3)", borderRadius: 1, width: 3 }} />market</span>
-        <span><i style={{ background: "transparent", border: "1.5px solid var(--text)" }} />outcome</span>
+        <span><i style={{ background: agentCol, boxShadow: `0 0 8px ${agentCol}` }} />{mode === "frozen" ? "Frozen" : "Live"} forecast</span>
+        <span><i className="lg-mk" />Market</span>
+        {other && other.length > 0 && <span><i className="lg-ghost" />{mode === "frozen" ? "Live" : "Frozen"} forecast</span>}
+        <span><i className="lg-out good" />Outcome, agent closer</span>
+        <span><i className="lg-out bad" />Outcome, market closer</span>
       </div>
       <svg viewBox={`0 0 ${W} ${H}`} onMouseLeave={() => setHover(null)} role="img" aria-label="Forecast against market per question">
+        <defs>
+          <linearGradient id="fc-beam-r" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stopColor="#71717a" stopOpacity="0.15" /><stop offset="1" stopColor={agentCol} stopOpacity="0.85" /></linearGradient>
+          <linearGradient id="fc-beam-l" x1="1" x2="0" y1="0" y2="0"><stop offset="0" stopColor="#71717a" stopOpacity="0.15" /><stop offset="1" stopColor={agentCol} stopOpacity="0.85" /></linearGradient>
+          <filter id="fc-glow" x="-200%" y="-200%" width="500%" height="500%"><feGaussianBlur stdDeviation="2.4" result="b" /><feMerge><feMergeNode in="b" /><feMergeNode in="SourceGraphic" /></feMerge></filter>
+          <linearGradient id="fc-band" x1="0" x2="1"><stop offset="0" stopColor="#ef4444" stopOpacity="0.05" /><stop offset="0.5" stopColor="#ffffff" stopOpacity="0" /><stop offset="1" stopColor="#22c55e" stopOpacity="0.05" /></linearGradient>
+        </defs>
+        <rect x={x(0)} y={T} width={x(1) - x(0)} height={qs.length * rowH} fill="url(#fc-band)" />
         <g className="grid">
           {[0, 0.25, 0.5, 0.75, 1].map((t) => (
-            <line key={t} x1={x(t)} x2={x(t)} y1={T} y2={H - 22} strokeDasharray={t === 0.5 ? "0" : "2 3"} />
+            <line key={t} x1={x(t)} x2={x(t)} y1={T} y2={H - 20} strokeDasharray={t === 0.5 ? "0" : "1 4"} strokeOpacity={t === 0.5 ? 0.9 : 0.6} />
           ))}
         </g>
         <g className="axis">
           {[0, 0.25, 0.5, 0.75, 1].map((t) => (
-            <text key={t} x={x(t)} y={H - 8} textAnchor="middle">{t === 0 ? "0" : t === 1 ? "1" : t.toFixed(2)}</text>
+            <text key={t} x={x(t)} y={H - 6} textAnchor="middle">{t === 0 ? "NO" : t === 1 ? "YES" : `${t * 100}%`}</text>
           ))}
         </g>
         {qs.map((q, i) => {
           const cy = T + i * rowH + rowH / 2;
-          const p = q.probability, m = q.market_prob_at_as_of;
+          const p = q.probability, m = q.market_prob_at_as_of, g = ghost.get(q.question_id) ?? null;
+          const closer = q.outcome !== null && p !== null && m !== null ? brier(p, q.outcome) <= brier(m, q.outcome) : null;
+          const outCol = closer === null ? "var(--text)" : closer ? "var(--good)" : "var(--bad)";
+          const dim = hover !== null && hover !== i;
           return (
-            <g key={q.question_id} onMouseEnter={() => setHover(i)} style={{ cursor: "default" }}>
-              <rect x={0} y={cy - rowH / 2} width={W} height={rowH} fill={hover === i ? "var(--panel-2)" : "transparent"} />
-              <text x={8} y={cy + 3.5} className="axis" fill="var(--text-3)" fontFamily="var(--mono)" fontSize={10}>{q.question_id.slice(0, 5)}</text>
-              <line x1={x(0)} x2={x(1)} y1={cy} y2={cy} stroke="var(--line)" />
-              {p !== null && m !== null && <line x1={x(p)} x2={x(m)} y1={cy} y2={cy} stroke="var(--accent)" strokeOpacity={0.35} strokeWidth={2} />}
-              {m !== null && <line x1={x(m)} x2={x(m)} y1={cy - 6} y2={cy + 6} stroke="var(--text-3)" strokeWidth={2} strokeLinecap="round" />}
-              {q.outcome !== null && <circle cx={x(q.outcome)} cy={cy} r={5.5} fill="none" stroke="var(--text)" strokeWidth={1.5} />}
-              {p !== null && <circle cx={x(p)} cy={cy} r={4.5} fill="var(--accent)" stroke="var(--panel)" strokeWidth={2} style={{ transition: "cx 0.5s" }} />}
-              {p === null && q.status === "running" && <circle cx={x(0.5)} cy={cy} r={3} fill="var(--accent)"><animate attributeName="opacity" values="1;0.2;1" dur="1.2s" repeatCount="indefinite" /></circle>}
+            <g key={q.question_id} className="fc-row" onMouseEnter={() => setHover(i)} opacity={dim ? 0.35 : 1} style={{ transition: "opacity 0.2s" }}>
+              <rect x={0} y={cy - rowH / 2} width={W} height={rowH} fill={hover === i ? "rgba(255,255,255,0.03)" : "transparent"} />
+              <text x={6} y={cy + 3.5} fill="var(--text-3)" fontFamily="var(--mono)" fontSize={10}>{String(i + 1).padStart(2, "0")}</text>
+              <line x1={x(0)} x2={x(1)} y1={cy} y2={cy} stroke="var(--line)" strokeOpacity={0.7} />
+              {p !== null && m !== null && Math.abs(p - m) > 0.002 && (
+                <rect className="fc-beam" x={x(Math.min(p, m))} y={cy - 1.5} width={Math.abs(x(p) - x(m))} height={3} rx={1.5} fill={`url(#fc-beam-${p > m ? "r" : "l"})`} />
+              )}
+              {m !== null && <rect x={x(m) - 1} y={cy - 7} width={2} height={14} fill="#a1a1aa" />}
+              {g !== null && <circle cx={x(g)} cy={cy} r={4} fill="none" stroke="#a1a1aa" strokeOpacity={0.6} strokeDasharray="2 2" style={{ transition: "cx 0.6s" }} />}
+              {q.outcome !== null && (
+                <rect x={x(q.outcome) - 4.5} y={cy - 4.5} width={9} height={9} transform={`rotate(45 ${x(q.outcome)} ${cy})`} fill="none" stroke={outCol} strokeWidth={1.6} filter="url(#fc-glow)" />
+              )}
+              {p !== null && <circle className="fc-dot" cx={x(p)} cy={cy} r={4.5} fill={agentCol} filter="url(#fc-glow)" style={{ transition: "cx 0.6s cubic-bezier(.2,.8,.2,1)" }} />}
+              {p === null && q.status === "running" && <circle cx={x(0.5)} cy={cy} r={3} fill={agentCol}><animate attributeName="r" values="2;5;2" dur="1.2s" repeatCount="indefinite" /><animate attributeName="opacity" values="1;0.3;1" dur="1.2s" repeatCount="indefinite" /></circle>}
             </g>
           );
         })}
       </svg>
       {h && hover !== null && (
-        <div className="tip" style={{ left: `${(x(h.probability ?? h.market_prob_at_as_of ?? 0.5) / W) * 100}%`, top: ((T + hover * rowH) / H) * 100 + "%" }}>
-          <div style={{ maxWidth: 320, whiteSpace: "normal", marginBottom: 4 }}>{h.text}</div>
-          <div className="mono">agent {pct(h.probability)} · market {pct(h.market_prob_at_as_of)}{h.outcome !== null ? ` · outcome ${h.outcome ? "YES" : "NO"}` : ""}</div>
-          {h.outcome !== null && h.probability !== null && <div className="mono">brier {f3(brier(h.probability, h.outcome))}{h.market_prob_at_as_of !== null ? ` vs ${f3(brier(h.market_prob_at_as_of, h.outcome))}` : ""}</div>}
+        <div className="tip rich" style={{ left: `${(x(h.probability ?? h.market_prob_at_as_of ?? 0.5) / W) * 100}%`, top: ((T + hover * rowH) / H) * 100 + "%" }}>
+          <div className="tip-q">{h.text}</div>
+          <div className="tip-grid">
+            <span>Agent</span><b>{pct(h.probability)}</b>
+            <span>Market</span><b>{pct(h.market_prob_at_as_of)}</b>
+            {other && <><span>{mode === "frozen" ? "Live" : "Frozen"}</span><b>{pct(ghost.get(h.question_id) ?? null)}</b></>}
+            <span>Outcome</span><b>{h.outcome === null ? "Hidden" : h.outcome ? "YES" : "NO"}</b>
+            {h.outcome !== null && h.probability !== null && <><span>Brier</span><b>{f3(brier(h.probability, h.outcome))}{h.market_prob_at_as_of !== null ? ` vs ${f3(brier(h.market_prob_at_as_of, h.outcome))}` : ""}</b></>}
+            {h.docs_leaked > 0 && <><span>After cutoff</span><b className="neg">{h.docs_leaked} pages</b></>}
+          </div>
         </div>
       )}
     </div>

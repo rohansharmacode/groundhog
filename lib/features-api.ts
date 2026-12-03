@@ -1,38 +1,26 @@
 /**
- * API v2 (docs/api-v2.md): model allow-list, leaderboard, leak detector, public keys, shareable report.
+ * API v2 (docs/api-v2.md): leaderboard, sources, leak detector, public keys, opt-in shared reports.
  * Handlers take their ports as deps, so that tests need no database, no CREEM and no network.
+ * Public routes never return a run id, an account id, a key or a search query.
  */
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { DEFAULT_RUNNER_MODEL, STUB_MODEL_ID } from "./anthropic-model";
+import type { QuestionView, RunView } from "../app/lib/api";
+import { STUB_MODEL_ID } from "./anthropic-model";
 import { hashApiKey } from "./auth";
 import { parseCredits } from "./creem";
 import { isValidId } from "./guard";
+import { invalidModel, isAllowedModel } from "./models";
 import type { RunData } from "./runner-db";
 import { buildRunView } from "./run-view";
 import { scoreRun } from "./score";
 import type { AccountRow, Forecast, Question, Run } from "./types";
 
-/* ---------- A. Model allow-list ---------- */
-
-export const ALLOWED_MODELS = ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"] as const;
-
-export function isAllowedModel(m: unknown): m is (typeof ALLOWED_MODELS)[number] {
-  return typeof m === "string" && (ALLOWED_MODELS as readonly string[]).includes(m);
-}
-
-/** Model of a POST /v1/runs body. Absent: the default. Not in the allow-list: null. */
-export function parseModel(v: unknown): string | null {
-  if (v === undefined) return DEFAULT_RUNNER_MODEL;
-  return isAllowedModel(v) ? v : null;
-}
-
-export function invalidModel(): Response {
-  return Response.json({ error: "bad_request", code: "invalid_model", allowed: ALLOWED_MODELS }, { status: 400 });
-}
+export { ALLOWED_MODELS, invalidModel, isAllowedModel, parseModel } from "./models";
 
 /* ---------- Ports ---------- */
 
-export type DoneRun = Run & { created_at: string };
+/** A run with every question done. share_id is null until the owner shares the run. */
+export type DoneRun = Run & { created_at: string; share_id: string | null };
 
 /** One served_documents row with its tool call. */
 export interface SourceRow {
@@ -50,6 +38,13 @@ export interface SourceRow {
 export interface FeatureDeps {
   authenticate(req: Request): Promise<{ id: string } | null>;
   getRun(runId: string): Promise<Run | null>;
+  /** The run shared under this share_id. Null when no run has it. */
+  getRunByShareId(shareId: string): Promise<Run | null>;
+  /**
+   * Set runs.share_id to newShareId only when it is null, and only for a run of accountId.
+   * Returns the stored share_id (the old one when the run was already shared), or null when the run is not the account's.
+   */
+  shareRun(runId: string, accountId: string, newShareId: string): Promise<string | null>;
   questionSet(setId: string): Promise<Question[]>;
   loadRunData(runId: string): Promise<RunData>;
   /** Runs on the set where every question is done (and at least one exists), model not stub. Newest first. */
@@ -78,7 +73,8 @@ async function loadSet(deps: FeatureDeps, setId: string | null): Promise<Questio
 /* ---------- A. Leaderboard ---------- */
 
 export interface BoardEntry {
-  run_id: string;
+  /** Null unless the owner shared the run. Never a run id. */
+  share_id: string | null;
   brier: number;
   n: number;
   n_market: number;
@@ -97,7 +93,7 @@ export function buildLeaderboard(setId: string, questions: Question[], runs: Don
     });
     if (s.n_all === 0) continue;
     const e: BoardEntry = {
-      run_id: r.id, brier: s.brier_agent_all, n: s.n_all, n_market: s.n_market, beat_market_count: s.beat_market_count,
+      share_id: r.share_id ?? null, brier: s.brier_agent_all, n: s.n_all, n_market: s.n_market, beat_market_count: s.beat_market_count,
       brier_agent_market_subset: s.brier_agent_market_subset, brier_market: s.brier_market, finished_at: r.created_at,
     };
     byModel.set(r.model, [...(byModel.get(r.model) ?? []), e]);
@@ -192,12 +188,20 @@ export function buildSources(run: Pick<Run, "id" | "as_of" | "mode">, rows: Sour
   }));
 }
 
-export async function getSources(req: Request, runId: string, qid: string, deps: FeatureDeps): Promise<Response> {
-  if (!isValidId(runId) || !isValidId(qid)) return notFound();
+/** Owner only. The run must belong to the key's account; else 404. */
+async function ownRun(req: Request, runId: string, deps: FeatureDeps): Promise<Run | Response> {
+  if (!isValidId(runId)) return notFound();
   const account = await deps.authenticate(req);
   if (!account) return unauthorized();
   const run = await deps.getRun(runId);
   if (!run || run.account_id !== account.id) return notFound();
+  return run;
+}
+
+export async function getSources(req: Request, runId: string, qid: string, deps: FeatureDeps): Promise<Response> {
+  if (!isValidId(qid)) return notFound();
+  const run = await ownRun(req, runId, deps);
+  if (run instanceof Response) return run;
   const [rows, transcripts] = await Promise.all([deps.sourceRows(runId), deps.transcripts(runId)]);
   if (!transcripts.has(qid)) return notFound();
   const sources = buildSources(run, rows.filter((r) => r.question_id === qid), transcripts).map(({ question_id: _q, ...d }) => d);
@@ -264,7 +268,8 @@ export async function getLeaks(req: Request, deps: FeatureDeps): Promise<Respons
       return row;
     });
   return Response.json({
-    set_id: setId, ready: true, model: pair.live.model, frozen_run_id: pair.frozen.id, live_run_id: pair.live.id,
+    set_id: setId, ready: true, model: pair.live.model,
+    frozen_share_id: pair.frozen.share_id ?? null, live_share_id: pair.live.share_id ?? null,
     as_of: pair.frozen.as_of, questions, totals,
   });
 }
@@ -288,6 +293,7 @@ export interface KeyDeps {
   /** Throws when CREEM is not configured. */
   creem(): KeyCreem;
   insertAccount(row: AccountRow): Promise<void>;
+  setBalance(accountId: string, credits: number): Promise<void>;
 }
 
 /** Client IP: first x-forwarded-for entry (set by the platform proxy), else x-real-ip. */
@@ -300,6 +306,11 @@ export function ipHash(ip: string): string {
   return createHash("sha256").update(`groundhog-keys:${ip}`, "utf8").digest("hex");
 }
 
+/**
+ * Order: customer and credit account (unfunded), then the local account row with balance 0, then the CREEM grant.
+ * So every funded credit account has a local row and a key that the caller holds. A failed grant still returns the key
+ * with seeded false; run start sets balance_cached from the CREEM balance (section 9 step 8).
+ */
 export async function postKeys(req: Request, deps: KeyDeps): Promise<Response> {
   if (!(await deps.rateLimit(ipHash(clientIp(req)), KEY_LIMIT_PER_HOUR, HOUR_MS))) {
     return Response.json(
@@ -309,35 +320,75 @@ export async function postKeys(req: Request, deps: KeyDeps): Promise<Response> {
   }
   const accountId = `acc_${randomUUID()}`;
   const apiKey = `gh_${randomBytes(24).toString("hex")}`;
+  let creem: KeyCreem;
   let row: AccountRow;
   try {
-    const creem = deps.creem();
+    creem = deps.creem();
     const customer = await creem.createCustomer(`${accountId}@groundhog.invalid`, accountId);
     const ca = await creem.createCreditAccount(customer.id, `groundhog ${accountId}`);
-    await creem.credit(ca.id, String(FREE_CREDITS), "free test credits", `seed:${accountId}`);
-    const balance = parseCredits(await creem.balance(ca.id));
-    row = { id: accountId, creem_customer_id: customer.id, creem_credit_account_id: ca.id, balance_cached: balance, api_key_hash: hashApiKey(apiKey) };
+    row = { id: accountId, creem_customer_id: customer.id, creem_credit_account_id: ca.id, balance_cached: 0, api_key_hash: hashApiKey(apiKey) };
   } catch (e) {
     console.error("POST /v1/keys: CREEM failed:", e instanceof Error ? e.name : "error");
     return Response.json({ error: "unavailable", code: "creem_unavailable" }, { status: 503 });
   }
   await deps.insertAccount(row);
+
+  let seeded = false;
+  let balance = 0;
+  try {
+    await creem.credit(row.creem_credit_account_id!, String(FREE_CREDITS), "free test credits", `seed:${accountId}`);
+    seeded = true;
+    // A new account starts at 0, so after the grant the balance is FREE_CREDITS when CREEM cannot be read.
+    try {
+      balance = parseCredits(await creem.balance(row.creem_credit_account_id!));
+    } catch {
+      balance = FREE_CREDITS;
+    }
+    await deps.setBalance(accountId, balance);
+  } catch (e) {
+    console.error("POST /v1/keys: seed grant failed:", e instanceof Error ? e.name : "error");
+  }
   return Response.json(
-    { api_key: apiKey, account_id: accountId, credit_account_id: row.creem_credit_account_id, balance: String(row.balance_cached) },
+    { api_key: apiKey, account_id: accountId, credit_account_id: row.creem_credit_account_id, balance: String(balance), seeded },
     { status: 201, headers: { "cache-control": "no-store" } },
   );
 }
 
-/* ---------- D. Shareable report ---------- */
+/* ---------- D. Opt-in shared reports ---------- */
 
-export const PUBLIC_RUN_ID_RE = /^run_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+/** 128 random bits, hex. Never derived from the run id. */
+export const SHARE_ID_RE = /^shr_[0-9a-f]{32}$/;
 
-export async function getPublicRun(runId: string, deps: FeatureDeps): Promise<Response> {
-  if (!isValidId(runId) || !PUBLIC_RUN_ID_RE.test(runId)) return notFound();
-  const run = await deps.getRun(runId);
+export function newShareId(): string {
+  return `shr_${randomBytes(16).toString("hex")}`;
+}
+
+/** POST /v1/runs/{id}/share. Owner key only. Idempotent: a shared run keeps its share_id. */
+export async function postShare(req: Request, runId: string, deps: FeatureDeps): Promise<Response> {
+  const run = await ownRun(req, runId, deps);
+  if (run instanceof Response) return run;
+  const shareId = await deps.shareRun(run.id, run.account_id, newShareId());
+  if (!shareId) return notFound();
+  return Response.json({ share_id: shareId, path: `/v1/public/reports/${shareId}` });
+}
+
+export type PublicQuestionView = Omit<QuestionView, "queries">;
+export type PublicRunView = Omit<RunView, "run" | "questions"> & {
+  run: Omit<Run, "id" | "account_id"> & { share_id: string };
+  questions: PublicQuestionView[];
+};
+
+/** buildRunView minus run id, account id and search queries. Outcome and score stay hidden until every question is done. */
+export function toPublicView(view: RunView, shareId: string): PublicRunView {
+  const { id: _id, account_id: _a, ...run } = view.run;
+  return { ...view, run: { ...run, share_id: shareId }, questions: view.questions.map(({ queries: _q, ...q }) => q) };
+}
+
+/** GET /v1/public/reports/{share_id}. No key. Takes a share_id only, never a run id. */
+export async function getPublicReport(shareId: string, deps: FeatureDeps): Promise<Response> {
+  if (!SHARE_ID_RE.test(shareId)) return notFound();
+  const run = await deps.getRunByShareId(shareId);
   if (!run) return notFound();
-  const [questions, data] = await Promise.all([deps.questionSet(run.set_id), deps.loadRunData(runId)]);
-  const view = buildRunView(run, questions, data);
-  const { account_id: _a, ...publicRun } = view.run;
-  return Response.json({ ...view, run: publicRun }, { headers: { "cache-control": "no-store" } });
+  const [questions, data] = await Promise.all([deps.questionSet(run.set_id), deps.loadRunData(run.id)]);
+  return Response.json(toPublicView(buildRunView(run, questions, data), shareId), { headers: { "cache-control": "no-store" } });
 }

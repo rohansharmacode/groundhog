@@ -1,7 +1,7 @@
 /** API v2 (docs/api-v2.md): allow-list, leaderboard, sources, leaks, public keys, shareable report. No network, no database. */
 import { describe, expect, it, vi } from "vitest";
 import {
-  ALLOWED_MODELS, FREE_CREDITS, getLeaderboard, getLeaks, getPublicRun, getSources, isBeforeCutoff, postKeys,
+  ALLOWED_MODELS, FREE_CREDITS, getLeaderboard, getLeaks, getPublicReport, getSources, isBeforeCutoff, postKeys, postShare,
   type DoneRun, type FeatureDeps, type KeyCreem, type KeyDeps, type SourceRow,
 } from "../lib/features-api";
 import { hashApiKey } from "../lib/auth";
@@ -23,6 +23,7 @@ vi.mock("../lib/runner-db", () => ({
   insertRun: async (run: unknown) => void mocked.inserted.push(run),
 }));
 const { POST: postRuns } = await import("../app/v1/runs/route");
+const { createRunFromSet, CreateRunError } = await import("../lib/run-create");
 
 const SET = "set_1";
 const AS_OF = "2026-09-01T00:00:00Z";
@@ -32,7 +33,7 @@ const QUESTIONS = [Q("q1", 1, 0.6), Q("q2", 0, 0.3)];
 const uuid = (n: number) => `run_0000000${n}-0000-4000-8000-000000000000`;
 const run = (n: number, p: Partial<DoneRun> = {}): DoneRun => ({
   id: uuid(n), account_id: "acc_1", set_id: SET, as_of: AS_OF, mode: "frozen", model: "claude-haiku-5-5",
-  status: "created", contaminated: false, created_at: `2026-12-0${n}T00:00:00Z`, ...p,
+  status: "created", contaminated: false, created_at: `2026-12-0${n}T00:00:00Z`, share_id: null, ...p,
 });
 const fc = (runId: string, qid: string, p: number): Forecast => ({ run_id: runId, question_id: qid, probability: p, rationale: "", model_cost_usd: "0" });
 
@@ -40,6 +41,13 @@ function deps(runs: DoneRun[], forecasts: Forecast[] = [], over: Partial<Feature
   return {
     authenticate: async (req) => (req.headers.get("authorization") === "Bearer gh_good" ? { id: "acc_1" } : null),
     getRun: async (id) => runs.find((r) => r.id === id) ?? null,
+    getRunByShareId: async (sid) => runs.find((r) => r.share_id === sid) ?? null,
+    async shareRun(id, accountId, newId) {
+      const r = runs.find((x) => x.id === id && x.account_id === accountId);
+      if (!r) return null;
+      r.share_id ??= newId;
+      return r.share_id;
+    },
     questionSet: async (id) => {
       if (id !== SET) throw new Error("no set");
       return QUESTIONS;
@@ -78,12 +86,17 @@ describe("A. POST /v1/runs model allow-list", () => {
     const r = await post({ set_id: SET, mode: "live" });
     expect((await r.json()).model).toBe("claude-haiku-5-5");
   });
+  it("applies the same allow-list in the shared path that MCP create_run uses", async () => {
+    await expect(createRunFromSet("acc_1", SET, "frozen", "gpt-5")).rejects.toThrow(CreateRunError);
+    await expect(createRunFromSet("acc_1", SET, "frozen", "gpt-5")).rejects.toThrow("invalid_model");
+    expect((await createRunFromSet("acc_1", SET, "frozen", "claude-opus-5-5")).run.model).toBe("claude-opus-5-5");
+  });
 });
 
 describe("A. GET /v1/leaderboard", () => {
   it("needs no key, and gives best and latest Brier per model from real done frozen runs only", async () => {
     const runs = [
-      run(1), run(2), // haiku: run 2 is latest
+      run(1, { share_id: "shr_" + "a".repeat(32) }), run(2), // haiku: run 2 is latest; run 1 is shared
       run(3, { model: "claude-opus-5-5" }),
       run(4, { mode: "live" }), // live: excluded
       run(5, { model: "stub" }), // stub: excluded
@@ -102,13 +115,16 @@ describe("A. GET /v1/leaderboard", () => {
     expect(body.models.map((m: { model: string }) => m.model)).toEqual(["claude-haiku-5-5", "claude-opus-5-5"]);
     const haiku = body.models[0];
     expect(haiku.runs).toBe(2);
-    expect(haiku.best).toMatchObject({ run_id: uuid(1), n: 2, n_market: 2, beat_market_count: 2 });
+    expect(haiku.best).toMatchObject({ share_id: "shr_" + "a".repeat(32), n: 2, n_market: 2, beat_market_count: 2 });
     expect(haiku.best.brier).toBeCloseTo(0.01, 10);
     // Market Brier: ((0.6 - 1)^2 + (0.3 - 0)^2) / 2 = 0.125
     expect(haiku.best.brier_market).toBeCloseTo(0.125, 10);
-    expect(haiku.latest.run_id).toBe(uuid(2));
+    expect(haiku.latest.share_id).toBeNull();
     expect(haiku.latest.brier).toBeCloseTo(0.25, 10);
     expect(JSON.stringify(body)).not.toContain("acc_1");
+    // No run id is published, so the leaderboard gives no way into a private run.
+    expect(JSON.stringify(body)).not.toContain("run_");
+    expect(haiku.best).not.toHaveProperty("run_id");
   });
   it("gives 400 for a missing or unknown set", async () => {
     expect((await getLeaderboard(get("/v1/leaderboard"), deps([]))).status).toBe(400);
@@ -183,7 +199,8 @@ describe("B. GET /v1/leaks", () => {
   it("counts post-cutoff docs on each run and lists the top 3 live leaks", async () => {
     const r = await getLeaks(get(`/v1/leaks?set=${SET}`), deps([frozen, live], [], { sourceRows: async (id) => rowsFor(id) }));
     const body = await r.json();
-    expect(body).toMatchObject({ ready: true, model: "claude-haiku-5-5", frozen_run_id: frozen.id, live_run_id: live.id });
+    expect(body).toMatchObject({ ready: true, model: "claude-haiku-5-5", frozen_share_id: null, live_share_id: null });
+    expect(JSON.stringify(body)).not.toContain("run_");
     const q1 = body.questions[0];
     expect(q1).toMatchObject({ question_id: "q1", frozen_docs: 2, frozen_post_cutoff: 1, live_docs: 6, live_post_cutoff: 5 });
     expect(q1.top_live_leaks.map((d: { url: string }) => d.url)).toEqual(["https://l.com/a", "https://l.com/b", "https://l.com/c"]);
@@ -215,6 +232,7 @@ class FakeKeyCreem implements KeyCreem {
 
 function keyDeps(creem = new FakeKeyCreem()) {
   const hits = new Map<string, number>();
+  const events: string[] = [];
   const accounts: AccountRow[] = [];
   const d: KeyDeps = {
     async rateLimit(ip, limit) {
@@ -224,9 +242,21 @@ function keyDeps(creem = new FakeKeyCreem()) {
       return true;
     },
     creem: () => creem,
-    insertAccount: async (a) => void accounts.push(a),
+    insertAccount: async (a) => {
+      events.push(`insert:${a.balance_cached}`);
+      accounts.push(a);
+    },
+    setBalance: async (id, n) => {
+      events.push(`balance:${n}`);
+      accounts.find((a) => a.id === id)!.balance_cached = n;
+    },
   };
-  return { d, accounts, creem };
+  const origCredit = creem.credit.bind(creem);
+  creem.credit = async (...a) => {
+    events.push("credit");
+    return origCredit(...a);
+  };
+  return { d, accounts, creem, events };
 }
 const keyReq = (ip: string) => new Request("http://localhost/v1/keys", { method: "POST", headers: { "x-forwarded-for": `${ip}, 10.0.0.1` } });
 
@@ -244,6 +274,24 @@ describe("C. POST /v1/keys", () => {
     expect(JSON.stringify(accounts)).not.toContain(body.api_key);
     expect(accounts[0].balance_cached).toBe(20);
     expect(creem.creditKeys).toEqual([`seed:${accounts[0].id}`]);
+    expect(body.seeded).toBe(true);
+  });
+  it("inserts the local account row before the CREEM grant, so no funded account is an orphan", async () => {
+    const { d, events } = keyDeps();
+    await postKeys(keyReq("8.8.8.8"), d);
+    expect(events).toEqual(["insert:0", "credit", "balance:20"]);
+  });
+  it("still returns the key when the grant fails, with balance 0 and seeded false", async () => {
+    const creem = new FakeKeyCreem();
+    creem.credit = async () => {
+      throw new Error("timeout");
+    };
+    const { d, accounts } = keyDeps(creem);
+    const r = await postKeys(keyReq("9.9.9.9"), d);
+    expect(r.status).toBe(201);
+    const body = await r.json();
+    expect(body).toMatchObject({ balance: "0", seeded: false });
+    expect(accounts[0].api_key_hash).toBe(hashApiKey(body.api_key));
   });
   it("limits each IP to 5 keys per hour with 429", async () => {
     const { d, accounts } = keyDeps();
@@ -265,29 +313,67 @@ describe("C. POST /v1/keys", () => {
   });
 });
 
-describe("D. GET /v1/public/runs/{id}", () => {
-  const r1 = run(1, { status: "running" });
+describe("D. Opt-in shared reports", () => {
+  const SHR = /^shr_[0-9a-f]{32}$/;
   const data = (statuses: Array<"done" | "running">): RunData => ({
-    questions: statuses.map((s, i) => ({ question_id: `q${i + 1}`, status: s, transcript: [] })),
-    forecasts: [fc(r1.id, "q1", 0.8)],
+    questions: statuses.map((s, i) => ({
+      question_id: `q${i + 1}`, status: s,
+      transcript: [{ role: "assistant", content: [{ type: "tool_use", id: "t1", name: "web_search", input: { query: "secret query" } }] }],
+    })),
+    forecasts: [fc(uuid(1), "q1", 0.8)],
     served: [],
     credits_spent: 1,
     keenable_cost_usd: "0.001000",
   });
+  const share = (d: FeatureDeps, id: string, key?: string) =>
+    postShare(new Request(`http://localhost/v1/runs/${id}/share`, { method: "POST", headers: key ? { authorization: `Bearer ${key}` } : {} }), id, d);
 
-  it("needs no key, hides outcomes until every question is done, and has no account data", async () => {
-    let body = await (await getPublicRun(r1.id, deps([r1], [], { loadRunData: async () => data(["done", "running"]) }))).json();
+  it("an unshared run is never public, and a run id is not accepted as a share id", async () => {
+    const r1 = run(1);
+    const d = deps([r1], [], { loadRunData: async () => data(["done", "done"]) });
+    expect((await getPublicReport(r1.id, d)).status).toBe(404);
+    expect((await getPublicReport("shr_" + "0".repeat(32), d)).status).toBe(404);
+    expect((await getPublicReport("run\u0000x", d)).status).toBe(404);
+  });
+  it("only the owner can share, and sharing is idempotent", async () => {
+    const r1 = run(1);
+    const d = deps([r1]);
+    expect((await share(d, r1.id)).status).toBe(401);
+    const other = { ...d, authenticate: async () => ({ id: "acc_2" }) };
+    expect((await share(other, r1.id, "gh_other")).status).toBe(404);
+    expect(r1.share_id).toBeNull();
+    const a = await (await share(d, r1.id, "gh_good")).json();
+    expect(a.share_id).toMatch(SHR);
+    expect(a.share_id).not.toContain(r1.id.slice(4, 12));
+    const b = await (await share(d, r1.id, "gh_good")).json();
+    expect(b.share_id).toBe(a.share_id);
+  });
+  it("a leaderboard entry gives no public access to an unshared run", async () => {
+    const r1 = run(1);
+    const d = deps([r1], [fc(r1.id, "q1", 0.9), fc(r1.id, "q2", 0.1)]);
+    const board = await (await getLeaderboard(get(`/v1/leaderboard?set=${SET}`), d)).json();
+    expect(board.models[0].best.share_id).toBeNull();
+    expect((await getPublicReport(r1.id, d)).status).toBe(404);
+  });
+  it("the shared report has no queries, no run id, no account data; outcomes hidden until done", async () => {
+    const r1 = run(1, { status: "running" });
+    let statuses: Array<"done" | "running"> = ["done", "running"];
+    const d = deps([r1], [], { loadRunData: async () => data(statuses) });
+    const { share_id } = await (await share(d, r1.id, "gh_good")).json();
+    let res = await getPublicReport(share_id, d);
+    expect(res.status).toBe(200);
+    let body = await res.json();
+    const text = JSON.stringify(body);
+    for (const s of ["secret query", "acc_1", r1.id, "gh_"]) expect(text).not.toContain(s);
+    expect(body.run).not.toHaveProperty("id");
     expect(body.run).not.toHaveProperty("account_id");
-    expect(JSON.stringify(body)).not.toContain("acc_1");
+    expect(body.run.share_id).toBe(share_id);
+    expect(body.questions[0]).not.toHaveProperty("queries");
     expect(body.questions.map((q: { outcome: unknown }) => q.outcome)).toEqual([null, null]);
     expect(body.score).toBeNull();
-    body = await (await getPublicRun(r1.id, deps([r1], [], { loadRunData: async () => data(["done", "done"]) }))).json();
+    statuses = ["done", "done"];
+    body = await (await getPublicReport(share_id, d)).json();
     expect(body.questions.map((q: { outcome: unknown }) => q.outcome)).toEqual([1, 0]);
     expect(body.score).not.toBeNull();
-  });
-  it("serves only run_<uuid v4> ids", async () => {
-    const d = deps([run(1, { id: "run_1" })]);
-    for (const id of ["run_1", "acc_demo", "run\u0000x", `${r1.id}x`]) expect((await getPublicRun(id, d)).status).toBe(404);
-    expect((await getPublicRun(uuid(9), d)).status).toBe(404);
   });
 });

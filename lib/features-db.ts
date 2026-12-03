@@ -11,11 +11,23 @@ const UTC = (col: string) => `to_char(${col} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"H
 export const pgFeatureDeps: FeatureDeps = {
   authenticate: (req) => accountFromRequest(req, pgStore),
   getRun: getRunRow,
+  async getRunByShareId(shareId) {
+    const r = await query<{ id: string }>("SELECT id FROM runs WHERE share_id = $1", [shareId]);
+    return r.rows[0] ? getRunRow(r.rows[0].id) : null;
+  },
+  async shareRun(runId, accountId, newShareId) {
+    // Idempotent: COALESCE keeps an existing share_id. The account check is in the same statement.
+    const r = await query<{ share_id: string }>(
+      "UPDATE runs SET share_id = COALESCE(share_id, $3) WHERE id = $1 AND account_id = $2 RETURNING share_id",
+      [runId, accountId, newShareId],
+    );
+    return r.rows[0]?.share_id ?? null;
+  },
   questionSet,
   loadRunData,
   async doneRuns(setId) {
     const r = await query<DoneRun>(
-      `SELECT id, account_id, set_id, ${UTC("as_of")} AS as_of, mode, model, status, contaminated, ${UTC("created_at")} AS created_at
+      `SELECT id, account_id, set_id, ${UTC("as_of")} AS as_of, mode, model, status, contaminated, ${UTC("created_at")} AS created_at, share_id
        FROM runs r
        WHERE set_id = $1 AND model <> 'stub'
          AND EXISTS (SELECT 1 FROM run_questions q WHERE q.run_id = r.id)
@@ -64,6 +76,9 @@ export const pgKeyDeps: KeyDeps = {
     });
   },
   creem: () => new CreemClient(),
+  async setBalance(accountId, credits) {
+    await query("UPDATE accounts SET balance_cached = $2 WHERE id = $1", [accountId, credits]);
+  },
   async insertAccount(a) {
     await query(
       "INSERT INTO accounts (id, creem_customer_id, creem_credit_account_id, balance_cached, api_key_hash) VALUES ($1, $2, $3, $4, $5)",

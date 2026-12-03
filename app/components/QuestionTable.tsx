@@ -12,6 +12,7 @@ export function QuestionTable({ qs }: { qs: QuestionView[] }) {
   const [open, setOpen] = useState<string | null>(null);
   const prev = useRef<Record<string, string>>({});
   const [flash, setFlash] = useState<Set<string>>(new Set());
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     const changed = new Set<string>();
@@ -21,10 +22,11 @@ export function QuestionTable({ qs }: { qs: QuestionView[] }) {
     }
     if (changed.size) {
       setFlash(changed);
-      const t = setTimeout(() => setFlash(new Set()), 1200);
-      return () => clearTimeout(t);
+      if (timer.current) clearTimeout(timer.current);
+      timer.current = setTimeout(() => setFlash(new Set()), 1200);
     }
   }, [qs]);
+  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
 
   if (qs.length === 0) return <div className="empty">No run loaded. Configure a run on the left and press Run.</div>;
 

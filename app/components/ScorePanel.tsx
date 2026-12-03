@@ -41,7 +41,7 @@ export function ScorePanel({ frozen, live }: { frozen: RunView | null; live: Run
                 <tr><td>Documents served</td>{cell(a?.docs_served ?? "–")}{cell(b?.docs_served ?? "–")}</tr>
                 <tr><td>Documents leaked</td>{cell(a?.docs_leaked ?? "–", a && a.docs_leaked > 0 ? "bad" : "")}{cell(b?.docs_leaked ?? "–", b && b.docs_leaked > 0 ? "bad" : "")}</tr>
                 <tr><td>Credits spent</td>{cell(a?.credits_spent ?? "–")}{cell(b?.credits_spent ?? "–")}</tr>
-                <tr><td>Keenable cost (USD)</td>{cell(a ? Number(a.keenable_cost_usd).toFixed(4) : "–", "dim")}{cell(b ? Number(b.keenable_cost_usd).toFixed(4) : "–", "dim")}</tr>
+                <tr><td>Keenable cost (USD)</td>{cell(a ? a.keenable_cost_usd : "–", "dim")}{cell(b ? b.keenable_cost_usd : "–", "dim")}</tr>
               </tbody>
             </table>
             {a && a.docs_leaked === 0 && <div className="callout ok">Frozen run: {a.docs_served} documents served, 0 after the cutoff.</div>}

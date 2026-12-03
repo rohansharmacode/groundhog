@@ -15,3 +15,19 @@ export function asOfLabel(s: string): string {
 }
 export const brier = (p: number, o: number) => (p - o) ** 2;
 export const STUB_MODEL_ID = "stub";
+
+/** Decimal USD string to integer micro-USD. Null when invalid. No float math. */
+function microUsd(s: string): bigint | null {
+  const m = /^(\d+)(?:\.(\d+))?$/.exec(s.trim());
+  if (!m) return null;
+  return BigInt(m[1]!) * 1_000_000n + BigInt((m[2] ?? "").padEnd(6, "0").slice(0, 6));
+}
+/** Price per credit as "0.0100", computed in integer micro-USD and truncated to 4 places. */
+export function perCredit(priceUsd: string, credits: number): string {
+  const u = microUsd(priceUsd);
+  if (u === null || !Number.isInteger(credits) || credits <= 0) return "–";
+  const per = u / BigInt(credits);
+  const whole = per / 1_000_000n;
+  const frac = (per % 1_000_000n).toString().padStart(6, "0").slice(0, 4);
+  return `${whole}.${frac}`;
+}

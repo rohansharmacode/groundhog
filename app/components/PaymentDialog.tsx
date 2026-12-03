@@ -1,6 +1,7 @@
 "use client";
 import { QRCodeSVG } from "qrcode.react";
 import type { PaymentRequired } from "../../lib/types";
+import { perCredit } from "../lib/format";
 
 /** Shown on HTTP 402. The run resumes by itself once the CREEM webhook grants credits. */
 export function PaymentDialog({
@@ -35,7 +36,7 @@ export function PaymentDialog({
                   <span><div className="c">{p.credits.toLocaleString()} credits</div><div className="u">{p.id}</div></span>
                   <span style={{ textAlign: "right" }}>
                     <div className="p">${p.price_usd}</div>
-                    <div className="u">${(Number(p.price_usd) / p.credits).toFixed(4)} / credit</div>
+                    <div className="u">${perCredit(p.price_usd, p.credits)} / credit</div>
                   </span>
                 </button>
               ))}

@@ -193,7 +193,9 @@ export default function Home() {
   }
 
   const cur = views[tab];
-  const qs = cur?.questions ?? [];
+  // Outcomes show only once the run is done. The server hides them too; this is a second gate.
+  const revealed = cur?.run.status === "done";
+  const qs = (cur?.questions ?? []).map((q) => (revealed || q.outcome === null ? q : { ...q, outcome: null }));
   const asOf = cur?.run.as_of ?? views.frozen?.run.as_of ?? views.live?.run.as_of ?? (MOCK ? MOCK_SET.as_of : (process.env.NEXT_PUBLIC_SET_AS_OF ?? "2026-09-01T00:00:00Z"));
   const done = qs.filter((q) => q.status === "done").length;
   const served = qs.reduce((s, q) => s + q.docs_served, 0);

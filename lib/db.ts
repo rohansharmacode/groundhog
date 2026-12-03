@@ -77,17 +77,6 @@ export interface MoneyStore {
    */
   refundToolCall(id: string, accountId: string, from: "reserved" | "debited", claimToken?: string | null): Promise<boolean>;
   /**
-   * One transaction: a debited row becomes settled with credits = patch.credits (not more than the row holds),
-   * and the difference goes back to the account. Only when the row is debited (and holds claimToken when it is
-   * not undefined). False when no row changed, and then nothing is added back.
-   */
-  settleToolCall(
-    id: string,
-    accountId: string,
-    patch: { result: unknown; keenable_cost_usd: string | null; credits: number },
-    claimToken?: string | null,
-  ): Promise<boolean>;
-  /**
    * Rows in state reserved or debited for runs of this account.
    * Skips rows of questions still in flight: status running with claimed_at inside the lease.
    */
@@ -201,27 +190,6 @@ export const pgStore: MoneyStore = {
           : await c.query(`UPDATE tool_calls SET state = 'reversed' WHERE id = $1 AND state = 'debited'${fence} RETURNING credits`, params);
       if (r.rowCount !== 1) return false;
       await c.query("UPDATE accounts SET balance_cached = balance_cached + $2 WHERE id = $1", [accountId, r.rows[0].credits]);
-      return true;
-    });
-  },
-  async settleToolCall(id, accountId, p, token) {
-    return tx(async (c) => {
-      const params: unknown[] = [id, JSON.stringify(p.result), p.keenable_cost_usd, p.credits];
-      let fence = "";
-      if (token !== undefined) {
-        params.push(token);
-        fence = ` AND t.claim_token IS NOT DISTINCT FROM $${params.length}::text`;
-      }
-      // The subquery reads the old credits under a row lock, so the add back uses the value that was replaced.
-      const r = await c.query(
-        `UPDATE tool_calls t SET state = 'settled', result = $2, keenable_cost_usd = $3, credits = $4
-         FROM (SELECT id, credits AS old FROM tool_calls WHERE id = $1 FOR UPDATE) o
-         WHERE t.id = o.id AND t.state = 'debited' AND $4 <= o.old${fence} RETURNING o.old - $4 AS back`,
-        params,
-      );
-      if (r.rowCount !== 1) return false;
-      const back = Number(r.rows[0].back);
-      if (back > 0) await c.query("UPDATE accounts SET balance_cached = balance_cached + $2 WHERE id = $1", [accountId, back]);
       return true;
     });
   },

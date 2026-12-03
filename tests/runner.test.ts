@@ -578,7 +578,7 @@ describe("lease fencing and recovery races", () => {
   });
 });
 
-describe("hosted read_pages guard and pages not captured (QA)", () => {
+describe("hosted read_pages guard (QA)", () => {
   it("rejects a metadata URL and a non-http URL before the meter", async () => {
     const { meter, keenable, model, deps } = setup(3, (n) => {
       if (n === 1) return [{ id: "p1", name: "read_pages", input: { urls: ["http://169.254.169.254/latest"] } }];
@@ -593,21 +593,5 @@ describe("hosted read_pages guard and pages not captured (QA)", () => {
     const results = model.calls[2].messages.flatMap((m) => (Array.isArray(m.content) ? m.content : []))
       .filter((b) => b.type === "tool_result") as Anthropic.ToolResultBlockParam[];
     expect(results.every((r) => r.is_error === true)).toBe(true);
-  });
-
-  it("bills only the pages it served: a page not captured costs nothing", async () => {
-    const { meter, keenable, deps } = setup(5, (n) => {
-      if (n === 1) return [{ id: "p1", name: "read_pages", input: { urls: ["https://a.test/1", "https://a.test/2"] } }];
-      return submit("tu_s");
-    });
-    keenable.fetch = async (i: { urls: string[] }) => ({
-      pages: i.urls.map((u, j) => ({ url: u, not_captured: j === 1, content: j === 1 ? "" : "text" })),
-      costUsd: "0.001000",
-    });
-    const out = await executeQuestion(deps, RUN.id, Q.id);
-    expect(out.kind).toBe("forecast");
-    expect(meter.balance).toBe(4);
-    expect(creemBalance(meter)).toBe(4);
-    expect(meter.rows.get(key("p1"))).toMatchObject({ state: "settled", credits: 1 });
   });
 });

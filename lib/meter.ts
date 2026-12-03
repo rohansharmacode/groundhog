@@ -41,12 +41,8 @@ export type MeterOutcome<T> =
   | { ok: false; status: 402; body: PaymentRequired }
   | { ok: false; status: 409 | 502 | 503; body: ErrorBody };
 
-/**
- * The billable call. Throw when it fails as a whole. cost_usd is usage.cost.amount_decimal.
- * credits_used: the integer credits that the result is worth, 0 to req.credits. Default req.credits.
- * A fetch sets it to the pages it served, so a page we could not serve costs nothing.
- */
-export type BillableCall<T> = () => Promise<{ result: T; cost_usd: Decimal | null; credits_used?: number }>;
+/** The billable call. Throw when it fails as a whole. cost_usd is usage.cost.amount_decimal. */
+export type BillableCall<T> = () => Promise<{ result: T; cost_usd: Decimal | null }>;
 
 /** Most attempts per tool call: key, key:r2 ... key:r5. */
 export const MAX_ATTEMPTS = 5;
@@ -198,7 +194,7 @@ export async function meteredCall<T>(deps: MeterDeps, req: MeterRequest, call: B
   }
 
   // Step 5: call Keenable.
-  let out: { result: T; cost_usd: Decimal | null; credits_used?: number };
+  let out: { result: T; cost_usd: Decimal | null };
   try {
     out = await call();
   } catch {
@@ -213,70 +209,12 @@ export async function meteredCall<T>(deps: MeterDeps, req: MeterRequest, call: B
     return fail(502, "upstream_failed");
   }
 
-  const used = usedCredits(out.credits_used, req.credits);
-  if (used < req.credits) return settleUnused(deps, req, key, creemAccount, transactionId, out, used);
-
   // Step 6: settle.
   if (!(await store.updateToolCall(key, "debited", { state: "settled", result: out.result, keenable_cost_usd: out.cost_usd }, token))) {
     // Lease lost: a recovery reversed this call. Do not return a result that nobody paid for.
     return fail(409, "lease_lost", false);
   }
   return { ok: true, status: 200, result: out.result, credits_charged: req.credits, tool_call_id: key, replayed: false };
-}
-
-function usedCredits(v: number | undefined, credits: number): number {
-  if (v === undefined) return credits;
-  if (!Number.isInteger(v)) throw new Error("credits_used must be an integer");
-  return Math.min(credits, Math.max(0, v));
-}
-
-/**
- * Step 6 when the result is worth fewer credits than the debit, for example a fetch with a page not captured.
- * Like a failed call, the unused part is not billed: reverse the whole debit in CREEM, then debit only the used
- * credits with key "{key}:u". Then settle the row with the used credits and add the rest back, in one transaction.
- * The key and its settled row stay, so a replay returns the stored result and bills nothing (step 7).
- * Reverse fails: the row stays debited and step 8 reverses it, like step 5. The used debit fails: settle at
- * 0 credits, so we never bill more than the pages we served.
- */
-async function settleUnused<T>(
-  deps: MeterDeps,
-  req: MeterRequest,
-  key: string,
-  creemAccount: string,
-  transactionId: string,
-  out: { result: T; cost_usd: Decimal | null },
-  used: number,
-): Promise<MeterOutcome<T>> {
-  const { store, creem } = deps;
-  const token = req.claimToken ?? null;
-  try {
-    await creem.reverse(creemAccount, transactionId, `rev:${key}`);
-  } catch (e) {
-    if (!isAlreadyReversed(e)) return fail(502, "upstream_failed_reverse_pending");
-  }
-  let charged = 0;
-  let usedTx: string | null = null;
-  if (used > 0) {
-    try {
-      usedTx = (await creem.debit(creemAccount, String(used), `${key}:u`, `${key}:u`)).id;
-      charged = used;
-    } catch {
-      console.error(`partial debit failed (${key}): settled at 0 credits`);
-    }
-  }
-  const ok = await store.settleToolCall(key, req.accountId, { result: out.result, keenable_cost_usd: out.cost_usd, credits: charged }, token);
-  if (!ok) {
-    // Lease lost: a recovery reversed this call and added the credits back. Undo the used debit too.
-    if (usedTx) {
-      try {
-        await creem.reverse(creemAccount, usedTx, `rev:${key}:u`);
-      } catch (e) {
-        if (!isAlreadyReversed(e)) console.error(`reverse of partial debit failed (${key}:u)`);
-      }
-    }
-    return fail(409, "lease_lost", false);
-  }
-  return { ok: true, status: 200, result: out.result, credits_charged: charged, tool_call_id: key, replayed: false };
 }
 
 /** Row that holds a key whose debit is undone or being undone. 0 credits: the credits were already added back. */

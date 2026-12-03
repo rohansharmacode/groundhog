@@ -112,7 +112,7 @@ async function metered<T extends object>(
   p: Prepared,
   kind: ToolCallKind,
   credits: number,
-  call: () => Promise<{ result: T; costUsd: string | null; served?: ServedRow[]; creditsUsed?: number }>,
+  call: () => Promise<{ result: T; costUsd: string | null; served?: ServedRow[] }>,
 ): Promise<Response> {
   let served: ServedRow[] | undefined;
   const out = await deps.runner.meter.call<T & { request_hash?: string }>(
@@ -120,7 +120,7 @@ async function metered<T extends object>(
     async () => {
       const r = await call();
       served = r.served;
-      return { result: { ...r.result, request_hash: p.requestHash }, cost_usd: r.costUsd, credits_used: r.creditsUsed };
+      return { result: { ...r.result, request_hash: p.requestHash }, cost_usd: r.costUsd };
     },
   );
   if (out.ok) {
@@ -197,8 +197,7 @@ export async function frozenFetch(req: Request, deps: ByoDeps): Promise<Response
       urls, maxChars: FETCH_MAX_CHARS, maxAgeHours: CONTROL_FETCH_MAX_AGE_HOURS,
     });
     const pages: FetchedPage[] = out.pages;
-    // A page we could not serve costs nothing: bill only the pages with content.
-    return { result: { pages }, costUsd: out.costUsd, served: out.served, creditsUsed: servedPageCount(pages, urls.length) };
+    return { result: { pages }, costUsd: out.costUsd, served: out.served };
   });
 }
 
@@ -248,9 +247,4 @@ function keyOf(p: Prepared): string {
 
 function isHttpUrl(u: unknown): u is string {
   return typeof u === "string" && unsafeFetchUrl(u) !== "invalid_url";
-}
-
-/** Pages with content, at most the billed count. Section 9: 1 credit per page that we serve. */
-export function servedPageCount(pages: FetchedPage[], billed: number): number {
-  return Math.min(billed, pages.filter((p) => !p.not_captured).length);
 }

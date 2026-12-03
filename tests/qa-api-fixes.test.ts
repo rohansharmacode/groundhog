@@ -1,4 +1,4 @@
-/** API QA findings 1 to 7. Fake db, fake CREEM, fake Keenable. No network, no database. */
+/** API QA findings 1 to 3 and 5 to 7. Fake db, fake CREEM, fake Keenable. No network, no database. */
 import { describe, expect, it, vi } from "vitest";
 import { frozenFetch, frozenSearch, MAX_QUERY_CHARS, type ByoDeps } from "../lib/byo-api";
 import { postCheckout, type CheckoutDeps } from "../lib/checkout-api";
@@ -124,54 +124,6 @@ describe("3. fetch guard", () => {
     expect(t.fetched).toHaveLength(0);
     expect(t.store.toolCalls.size).toBe(0);
     expect(t.balance()).toBe(5);
-  });
-});
-
-describe("4. a page not captured costs nothing", () => {
-  it("all pages not captured: 0 credits, CREEM and cache unchanged, replay bills nothing", async () => {
-    const t = setup(5);
-    t.setNotCaptured(["https://a.test/1"]);
-    const body = { run_id: RUN.id, urls: ["https://a.test/1"] };
-    const res = await frozenFetch(post(body), t.deps);
-    expect(res.status).toBe(200);
-    const out = await res.json();
-    expect(out.credits_charged).toBe(0);
-    expect(out.pages[0].not_captured).toBe(true);
-    expect(t.balance()).toBe(5);
-    expect(t.creemBalance()).toBe(5);
-    expect([...t.store.toolCalls.values()]).toMatchObject([{ state: "settled", credits: 0 }]);
-    const again = await (await frozenFetch(post(body), t.deps)).json();
-    expect(again).toMatchObject({ replayed: true, credits_charged: 0 });
-    expect(t.fetched).toHaveLength(1);
-    expect(t.creemBalance()).toBe(5);
-  });
-
-  it("2 URLs, 1 not captured: 1 credit, in CREEM and in the cache", async () => {
-    const t = setup(5);
-    t.setNotCaptured(["https://a.test/2"]);
-    const res = await frozenFetch(post({ run_id: RUN.id, urls: ["https://a.test/1", "https://a.test/2"] }), t.deps);
-    expect((await res.json()).credits_charged).toBe(1);
-    expect(t.balance()).toBe(4);
-    expect(t.creemBalance()).toBe(4);
-  });
-
-  it("all pages served: billed as before, 1 credit per URL", async () => {
-    const t = setup(5);
-    const res = await frozenFetch(post({ run_id: RUN.id, urls: ["https://a.test/1", "https://a.test/2"] }), t.deps);
-    expect((await res.json()).credits_charged).toBe(2);
-    expect(t.balance()).toBe(3);
-    expect(t.creemBalance()).toBe(3);
-  });
-
-  it("the reverse fails: the row stays debited for step 8, and no result is returned", async () => {
-    const t = setup(5);
-    t.setNotCaptured(["https://a.test/1"]);
-    t.creem.reverse = async () => {
-      throw new CreemError(500, "internal_error", "fake");
-    };
-    const res = await frozenFetch(post({ run_id: RUN.id, urls: ["https://a.test/1"] }), t.deps);
-    expect(res.status).toBe(502);
-    expect([...t.store.toolCalls.values()]).toMatchObject([{ state: "debited" }]);
   });
 });
 

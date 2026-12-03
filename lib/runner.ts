@@ -341,7 +341,7 @@ async function runTool(
   const input = (tu.input ?? {}) as Record<string, unknown>;
   let kind: ToolCallKind;
   let credits: number;
-  let call: () => Promise<{ raw: unknown; costUsd: Decimal | null; served?: ServedRow[]; creditsUsed?: number }>;
+  let call: () => Promise<{ raw: unknown; costUsd: Decimal | null; served?: ServedRow[] }>;
   let served: ServedRow[] | undefined;
   const key = idempotencyKey(run.id, questionId, tu.id);
 
@@ -381,9 +381,7 @@ async function runTool(
         runId: run.id, questionId, toolCallId: key, mode: run.mode, asOf: run.as_of,
         urls, maxChars: FETCH_MAX_CHARS, maxAgeHours: CONTROL_FETCH_MAX_AGE_HOURS,
       });
-      // A page we could not serve costs nothing.
-      const creditsUsed = Math.min(urls.length, r.pages.filter((p) => !p.not_captured).length);
-      return { raw: { pages: r.pages }, costUsd: r.costUsd, served: r.served, creditsUsed };
+      return { raw: { pages: r.pages }, costUsd: r.costUsd, served: r.served };
     };
   } else {
     return { kind: "result", block: rejected(tu.id, `Unknown tool ${tu.name}.`) };
@@ -394,7 +392,7 @@ async function runTool(
     async () => {
       const r = await call();
       served = r.served;
-      return { result: r.raw, cost_usd: r.costUsd, credits_used: r.creditsUsed };
+      return { result: r.raw, cost_usd: r.costUsd };
     },
   );
   if (out.ok) {

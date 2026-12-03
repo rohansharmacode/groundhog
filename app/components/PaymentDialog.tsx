@@ -32,14 +32,13 @@ export function PaymentDialog({
           {!waiting ? (
             <div className="packs">
               {info.packs.map((p) => (
-                <button key={p.id} className="pack" onClick={() => onPick(p.id)}>
-                  <span><div className="c">{p.credits.toLocaleString()} credits</div><div className="u">{p.id}</div></span>
-                  <span style={{ textAlign: "right" }}>
-                    <div className="p">${p.price_usd}</div>
-                    <div className="u">${perCredit(p.price_usd, p.credits)} / credit</div>
-                  </span>
-                </button>
+                <div key={p.id} className="pack">
+                  <span><div className="c">{p.credits.toLocaleString()} credits</div><div className="u">${perCredit(p.price_usd, p.credits)} per credit</div></span>
+                  {info.packs.length > 1 && <button className="go sm" onClick={() => onPick(p.id)}>Pay ${p.price_usd} (test card)</button>}
+                  {info.packs.length === 1 && <span className="p">${p.price_usd}</span>}
+                </div>
               ))}
+              <p className="pay-note">CREEM test mode. Use the test card, no real money moves.</p>
             </div>
           ) : waiting.startsWith("https://") ? (
             <div className="qr">
@@ -54,7 +53,12 @@ export function PaymentDialog({
           )}
           {waiting && <div className="waiting"><span className="spin" />Waiting for webhook. The run resumes by itself.</div>}
         </div>
-        <div className="dialog-f"><button className="btn ghost" onClick={onClose}>Cancel run</button></div>
+        <div className="dialog-f">
+          <button className="btn ghost" onClick={onClose}>Cancel run</button>
+          {!waiting && info.packs.length === 1 && (
+            <button className="go" onClick={() => onPick(info.packs[0]!.id)}>Pay ${info.packs[0]!.price_usd} (test card)</button>
+          )}
+        </div>
       </div>
     </div>
   );

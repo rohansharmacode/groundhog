@@ -54,6 +54,8 @@ export default function Home() {
   const [focusQ, setFocusQ] = useState<string | null>(null);
   const [logOpen, setLogOpen] = useState(false);
   const toastId = useRef(0);
+  /** Packs from the last 402 body. The server lists packs only there. */
+  const lastPacks = useRef<PaymentRequired["packs"]>([]);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [query, setQuery] = useState("");
   const [keysOpen, setKeysOpen] = useState(false);
@@ -191,6 +193,7 @@ export default function Home() {
             push("warn", `402 payment_required on ${q.question_id}. balance=${e.body.balance} required=${e.body.required}`);
             setMarks((p) => [...p, { t: Date.now(), kind: "pause" }]);
             toast("warn", "Run paused: 402 payment required", `Balance ${e.body.balance}, next call needs ${e.body.required}`);
+            lastPacks.current = e.body.packs;
             setPay({ info: e.body, url: null, runId: id });
             const ok = await waitForPayment(e.body.required);
             setPay(null);
@@ -233,7 +236,7 @@ export default function Home() {
     const target = views[tab] ?? views.frozen ?? views.live;
     if (!target) return;
     try {
-      const c = await api.checkout(process.env.NEXT_PUBLIC_TOPUP_PACK ?? "pack_small", target.run.id);
+      const c = await api.checkout(process.env.NEXT_PUBLIC_TOPUP_PACK ?? lastPacks.current[0]?.id ?? "pack_1k", target.run.id);
       push("info", "checkout created");
       if (c.checkout_url.startsWith("https://")) window.open(c.checkout_url, "_blank", "noreferrer");
     } catch (e) {

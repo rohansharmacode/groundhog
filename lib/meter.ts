@@ -1,14 +1,206 @@
-import type { ToolCall, ToolCallKind } from "./types";
+/**
+ * Owns section 9: reserve, debit, call, settle or reverse.
+ * Credits are integers. Amounts sent to CREEM are strings. Money from Keenable is a decimal string.
+ */
+import { CreemClient, CreemError, PACKS, createCheckout, parseCredits, type CreemLedger } from "./creem";
+import { pgStore, type MoneyStore } from "./db";
+import type { CreditPack, Decimal, PaymentRequired, ToolCall, ToolCallKind } from "./types";
 
-/** Owns section 9: reserve, settle, reverse. */
-export async function reserve(_key: string, _runId: string, _questionId: string, _kind: ToolCallKind): Promise<ToolCall> {
-  throw new Error("not implemented");
+export interface MeterDeps {
+  store: MoneyStore;
+  creem: CreemLedger;
+  /** URL for the 402 body. */
+  checkoutUrl(accountId: string, runId: string): Promise<string>;
 }
 
-export async function settle(_key: string, _keenableCostUsd: number, _result: unknown): Promise<ToolCall> {
-  throw new Error("not implemented");
+export interface MeterRequest {
+  accountId: string;
+  runId: string;
+  questionId: string;
+  toolUseId: string;
+  kind: ToolCallKind;
+  /** Integer credits, from creditsFor(). */
+  credits: number;
 }
 
-export async function reverse(_key: string): Promise<ToolCall> {
-  throw new Error("not implemented");
+export interface ErrorBody {
+  error: string;
+  code: string;
+  retryable: boolean;
+}
+
+export type MeterOutcome<T> =
+  | { ok: true; status: 200; result: T; credits_charged: number; tool_call_id: string; replayed: boolean }
+  | { ok: false; status: 402; body: PaymentRequired }
+  | { ok: false; status: 409 | 502 | 503; body: ErrorBody };
+
+/** The billable call. Throw when it fails as a whole. cost_usd is usage.cost.amount_decimal. */
+export type BillableCall<T> = () => Promise<{ result: T; cost_usd: Decimal | null }>;
+
+/** Most attempts per tool call: key, key:r2 ... key:r5. */
+export const MAX_ATTEMPTS = 5;
+
+/** Billable unit: 1 credit per search, 1 credit per page requested in a fetch. */
+export function creditsFor(kind: ToolCallKind, urlCount = 0): number {
+  if (kind === "search") return 1;
+  if (!Number.isInteger(urlCount) || urlCount < 1) throw new Error("fetch needs at least one URL");
+  return urlCount;
+}
+
+/** Section 9 step 1. */
+export function idempotencyKey(runId: string, questionId: string, toolUseId: string): string {
+  return `${runId}:${questionId}:${toolUseId}`;
+}
+
+function attemptKey(base: string, attempt: number): string {
+  return attempt === 1 ? base : `${base}:r${attempt}`;
+}
+
+function fail(status: 409 | 502 | 503, code: string, retryable = true): MeterOutcome<never> {
+  return { ok: false, status, body: { error: status === 409 ? "conflict" : "retryable_error", code, retryable } };
+}
+
+const PUBLIC_PACKS: CreditPack[] = PACKS.map(({ id, credits, price_usd }) => ({ id, credits, price_usd }));
+
+async function paymentRequired(deps: MeterDeps, req: MeterRequest, balance?: number): Promise<MeterOutcome<never>> {
+  await deps.store.setQuestionStatus(req.runId, req.questionId, "paused_payment");
+  const bal = balance ?? (await deps.store.getAccount(req.accountId))?.balance_cached ?? 0;
+  let checkout_url: string;
+  try {
+    checkout_url = await deps.checkoutUrl(req.accountId, req.runId);
+  } catch {
+    checkout_url = `${process.env.APP_URL ?? "http://localhost:3000"}/`;
+  }
+  return {
+    ok: false,
+    status: 402,
+    body: { error: "payment_required", code: "insufficient_credits", balance: String(Math.max(0, bal)), required: String(req.credits), checkout_url, packs: PUBLIC_PACKS },
+  };
+}
+
+function replay<T>(row: ToolCall): MeterOutcome<T> {
+  return { ok: true, status: 200, result: row.result as T, credits_charged: 0, tool_call_id: row.id, replayed: true };
+}
+
+/** Section 9 steps 1 to 7 for one billable call. */
+export async function meteredCall<T>(deps: MeterDeps, req: MeterRequest, call: BillableCall<T>): Promise<MeterOutcome<T>> {
+  const { store, creem } = deps;
+  if (!Number.isInteger(req.credits) || req.credits < 1) throw new Error("credits must be a positive integer");
+  const base = idempotencyKey(req.runId, req.questionId, req.toolUseId);
+
+  // Step 7 and the retry chain: a reversed attempt moves on to key:r2, key:r3.
+  let key: string | null = null;
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    const k = attemptKey(base, attempt);
+    const row = await store.getToolCall(k);
+    if (!row) {
+      key = k;
+      break;
+    }
+    if (row.state === "settled") return replay(row);
+    if (row.state !== "reversed") return fail(409, "in_progress");
+  }
+  if (!key) return fail(409, "too_many_attempts", false);
+
+  const account = await store.getAccount(req.accountId);
+  if (!account?.creem_credit_account_id) return fail(503, "no_credit_account", false);
+  const creemAccount = account.creem_credit_account_id;
+
+  // Step 2: reserve, one atomic statement.
+  if (!(await store.reserveBalance(req.accountId, req.credits))) return paymentRequired(deps, req);
+
+  // Step 4: insert the row as reserved. A conflict means the same key is in flight.
+  const inserted = await store.insertToolCall({
+    id: key,
+    run_id: req.runId,
+    question_id: req.questionId,
+    kind: req.kind,
+    credits: req.credits,
+    keenable_cost_usd: null,
+    state: "reserved",
+    result: null,
+  });
+  if (!inserted) {
+    await store.addBalance(req.accountId, req.credits);
+    const row = await store.getToolCall(key);
+    if (row?.state === "settled") return replay(row);
+    return fail(409, "in_progress");
+  }
+
+  let transactionId: string;
+  try {
+    const tx = await creem.debit(creemAccount, String(req.credits), key, key);
+    transactionId = tx.id;
+  } catch (e) {
+    await store.addBalance(req.accountId, req.credits);
+    await store.deleteToolCall(key);
+    if (e instanceof CreemError && e.insufficientBalance) {
+      try {
+        const bal = parseCredits(await creem.balance(creemAccount));
+        await store.setBalance(req.accountId, bal);
+        return paymentRequired(deps, req, bal);
+      } catch {
+        return paymentRequired(deps, req);
+      }
+    }
+    return fail(503, "debit_failed");
+  }
+  await store.updateToolCall(key, { state: "debited", result: { creem_transaction_id: transactionId } });
+
+  // Step 5: call Keenable.
+  let out: { result: T; cost_usd: Decimal | null };
+  try {
+    out = await call();
+  } catch {
+    try {
+      await creem.reverse(creemAccount, transactionId, `rev:${key}`);
+    } catch {
+      // Row stays debited. Run start recovery reverses it (step 8).
+      return fail(502, "upstream_failed_reverse_pending");
+    }
+    await store.addBalance(req.accountId, req.credits);
+    await store.updateToolCall(key, { state: "reversed" });
+    return fail(502, "upstream_failed");
+  }
+
+  // Step 6: settle.
+  await store.updateToolCall(key, { state: "settled", result: out.result, keenable_cost_usd: out.cost_usd });
+  return { ok: true, status: 200, result: out.result, credits_charged: req.credits, tool_call_id: key, replayed: false };
+}
+
+/** Section 9 step 8, at run start. Returns the CREEM balance as integer credits. */
+export async function recoverAccount(deps: MeterDeps, accountId: string): Promise<number> {
+  const { store, creem } = deps;
+  const account = await store.getAccount(accountId);
+  if (!account?.creem_credit_account_id) throw new Error("account has no CREEM credit account");
+  const creemAccount = account.creem_credit_account_id;
+  for (const row of await store.listOpenToolCalls(accountId)) {
+    if (row.state === "reserved") {
+      await store.addBalance(accountId, row.credits);
+      await store.deleteToolCall(row.id);
+    } else if (row.state === "debited") {
+      const txId = (row.result as { creem_transaction_id?: string } | null)?.creem_transaction_id;
+      if (txId) await creem.reverse(creemAccount, txId, `rev:${row.id}`);
+      await store.addBalance(accountId, row.credits);
+      await store.updateToolCall(row.id, { state: "reversed" });
+    }
+  }
+  const bal = parseCredits(await creem.balance(creemAccount));
+  await store.setBalance(accountId, bal);
+  return bal;
+}
+
+let defaults: MeterDeps | null = null;
+
+/** Production deps: Postgres and the CREEM test API. */
+export function defaultMeterDeps(): MeterDeps {
+  if (!defaults) {
+    const client = new CreemClient();
+    defaults = {
+      store: pgStore,
+      creem: client,
+      checkoutUrl: async (accountId, runId) => (await createCheckout(PACKS[0].id, runId, accountId, client)).checkout_url,
+    };
+  }
+  return defaults;
 }

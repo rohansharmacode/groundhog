@@ -436,3 +436,4 @@ section { scroll-margin-top: 64px; }
   .metric:nth-child(5n + 1) { padding-left: 12px; border-left: 1px solid var(--line); }
   .metric:nth-child(3n + 1) { padding-left: 0; border-left: 0; }
 }
+.score-foot .contam b { font-weight: 500; } .score-foot .contam b.bad { color: var(--bad); }

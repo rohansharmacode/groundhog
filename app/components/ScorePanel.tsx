@@ -26,10 +26,12 @@ export function ScorePanel({ frozen, live }: { frozen: RunView | null; live: Run
         {frozen?.run.contaminated && <span className="flag bad">Frozen run contaminated</span>}
         {live?.run.contaminated && <span className="flag bad">Live run contaminated</span>}
         {stub && <span className="flag bad">Stub model, not a real result</span>}
-        {b && b.docs_leaked > 0 ? <span className="leak"><b>{b.docs_leaked}/{b.docs_served}</b> live-web pages from after the cutoff</span>
-          : b ? <span className="clean"><b>0/{b.docs_served}</b> live-web pages after the cutoff</span>
-          : a ? <span className="clean"><b>0/{a.docs_served}</b> frozen pages after the cutoff</span>
-          : <span className="dim">Brier score, lower is better. 0.25 is a coin flip.</span>}
+        {a && <span className={a.docs_leaked > 0 ? "leak" : "clean"}><b>{a.docs_leaked}/{a.docs_served}</b> frozen pages after the cutoff</span>}
+        {b && <span className={b.docs_leaked > 0 ? "leak" : "clean"}><b>{b.docs_leaked}/{b.docs_served}</b> live-web pages {b.docs_leaked > 0 ? "from " : ""}after the cutoff</span>}
+        {!a && !b && <span className="dim">Brier score, lower is better. 0.25 is a coin flip.</span>}
+        {(frozen || live) && (
+          <span className="contam">Contaminated: frozen <b className={frozen?.run.contaminated ? "bad" : ""}>{frozen ? (frozen.run.contaminated ? "yes" : "no") : "–"}</b>, live <b className={live?.run.contaminated ? "bad" : ""}>{live ? (live.run.contaminated ? "yes" : "no") : "–"}</b></span>
+        )}
         {(a || b) && <button className="link" onClick={() => setMore((m) => !m)}>{more ? "Hide details" : "Details"}</button>}
       </div>
       {more && (a || b) && (

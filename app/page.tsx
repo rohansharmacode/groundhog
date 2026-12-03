@@ -275,7 +275,7 @@ export default function Home() {
   const rows = ledger(burn);
 
   const labels: [string, string][] = [];
-  if (replay || cur?.replay) labels.push(["Replay", "accent"]);
+  if (replay || cur?.replay) labels.push(["REPLAY", "accent"]);
   if (MOCK) labels.push(["Mock data", "warn"]);
   if (stub) labels.push(["Stub model, not a real result", "bad"]);
   if (cur?.run.contaminated) labels.push(["Contaminated: the model may have seen the answers", "bad"]);

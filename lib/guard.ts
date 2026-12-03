@@ -4,6 +4,13 @@ const CUTOFFS: Array<{ pattern: RegExp; cutoff: string }> = [
   { pattern: /opus[-\s]?5(?![-.\d])/i, cutoff: "2026-05-31T23:59:59Z" },
   { pattern: /sonnet[-\s]?5(?![-.\d])/i, cutoff: "2026-01-31T23:59:59Z" },
   { pattern: /haiku[-\s]?4[-.\s]?5/i, cutoff: "2025-07-31T23:59:59Z" },
+  // Verda open-weight models. Anchored to the exact ids.
+  // Source: Verda model page, knowledge cutoff April 2026.
+  { pattern: /^glm-5-4$/, cutoff: "2026-04-30T23:59:59Z" },
+  // No published cutoff. Release date 23 Oct 2026 used as a conservative upper bound.
+  { pattern: /^kimi-k3-1-pro$/, cutoff: "2026-10-23T00:00:00Z" },
+  // No published cutoff. Release date 17 Oct 2026 used as an upper bound.
+  { pattern: /^deepseek-4-1-flash-1017$/, cutoff: "2026-10-17T00:00:00Z" },
 ];
 
 /** Returns the cutoff for a model id, or null when the model is not in the table. */

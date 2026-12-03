@@ -103,17 +103,29 @@ async function deleteSandbox(id: string): Promise<void> {
 }
 
 let cleaning: Promise<void> | null = null;
+/** True once cleanup starts: a create that answers later is deleted at once. */
+let stopping = false;
+/** Creates in flight. Cleanup waits for them, so a sandbox made during Ctrl-C is not missed. */
+const inflight = new Set<Promise<unknown>>();
+
 function cleanup(): Promise<void> {
+  stopping = true;
   cleaning ??= (async () => {
+    await Promise.allSettled([...inflight]);
     const left = [...lives.values()].filter((l) => l.deleted_ms === null).map((l) => l.id);
     if (left.length) log(`cleanup: delete ${left.length} sandbox(es)`);
     await Promise.all(left.map(deleteSandbox));
     if (snapshotName && ownSnapshot && !flags.keep) {
-      try {
-        await client.deleteSnapshot(snapshotName);
-        log(`cleanup: deleted saved snapshot ${snapshotName}`);
-      } catch (e) {
-        log(`cleanup: delete snapshot ${snapshotName} failed: ${e instanceof Error ? e.message : e}`);
+      // A save in progress can refuse the delete for a short time: try again.
+      for (let i = 1; i <= 5; i++) {
+        try {
+          await client.deleteSnapshot(snapshotName);
+          log(`cleanup: deleted saved snapshot ${snapshotName}`);
+          break;
+        } catch (e) {
+          log(`cleanup: delete snapshot ${snapshotName} failed (try ${i}): ${e instanceof Error ? e.message : e}`);
+          await new Promise((r) => setTimeout(r, 5000));
+        }
       }
     } else if (snapshotName && flags.keep) {
       log(`kept saved snapshot ${snapshotName} (rerun with --snapshot ${snapshotName})`);
@@ -178,7 +190,7 @@ async function prepare(stamp: string): Promise<PrepareResult> {
   ownSnapshot = true;
   const snap = await client.saveSnapshot(src.id, name);
   const tSnap = Date.now();
-  log(`prepare: saved snapshot ${name} ready in ${sec(tSnap - tInst)} s (${snap.sizeBytes ?? "?"} bytes)`);
+  log(`prepare: saved snapshot ${name} ready in ${sec(tSnap - tInst)} s${snap.sizeBytes ? ` (${snap.sizeBytes} bytes)` : ""}`);
   await deleteSandbox(src.id);
   const l = lives.get(src.id)!;
   return {
@@ -204,7 +216,8 @@ async function createPaced(n: number, extra: { from?: string; name: string }, on
     const free = Math.max(1, Math.min(pacer.free() || 1, n - out.length, pacer.perMinute));
     await pacer.take(free);
     const t = Date.now();
-    const made = await client.create({
+    if (stopping) throw new Error("stopping");
+    const p = client.create({
       ttlSeconds: flags.ttlSeconds,
       type: flags.type,
       name: extra.name,
@@ -212,7 +225,19 @@ async function createPaced(n: number, extra: { from?: string; name: string }, on
       ...(extra.from ? { from: extra.from } : {}),
       ...(free > 1 ? { count: free } : {}),
     });
-    for (const s of made) lives.set(s.id, { id: s.id, requested_ms: t, ready_ms: null, deleted_ms: null });
+    const track = p.then(
+      (made) => {
+        for (const s of made) lives.set(s.id, { id: s.id, requested_ms: t, ready_ms: null, deleted_ms: null });
+      },
+      () => {},
+    );
+    inflight.add(track);
+    const made = await p.finally(() => inflight.delete(track));
+    await track;
+    if (stopping) {
+      await Promise.all(made.map((s) => deleteSandbox(s.id)));
+      throw new Error("stopping");
+    }
     out.push(...made);
     log(`created ${made.length} sandbox(es) (${out.length}/${n})`);
     onBatch?.(made);
@@ -353,7 +378,7 @@ function markdown(res: Record<string, unknown>, phases: PhaseResult[], prep: Pre
   L.push(`# Backtest fleet on boat: ${res.timestamp}${stub ? " (STUB MODEL)" : ""}`);
   L.push("");
   if (stub) L.push("**STUB MODEL RUN.** The forecasts are a fixed number, not model answers. Keenable calls are real. Use these numbers only to check the plumbing and the boat start overhead.", "");
-  L.push(`Models: ${flags.models.join(", ")}${stub ? " (stub)" : ""}. Sets: ${flags.sets.join(", ")}. Limit per set: ${flags.limitPerSet ?? "none"}. boat type: ${flags.type} (${BOAT_USD_PER_HOUR[flags.type]} USD/h list price). Git HEAD: ${res.git_head}.`);
+  L.push(`Models: ${stub ? "stub model (GROUNDHOG_MODEL_STUB=1)" : flags.models.join(", ")}. Sets: ${flags.sets.join(", ")}. Limit per set: ${flags.limitPerSet ?? "none"}. boat type: ${flags.type} (${BOAT_USD_PER_HOUR[flags.type]} USD/h list price). Git HEAD: ${res.git_head}.`);
   L.push("");
   if (prep) {
     L.push(`Prepare (once, not in the phase times): ${prep.total_s} s total. Sandbox ready ${prep.sandbox_ready_s} s, upload ${prep.upload_s} s (${(prep.archive_bytes / 1e6).toFixed(2)} MB), pnpm install ${prep.install_s} s, saved snapshot ${prep.snapshot_s} s.`);
@@ -377,7 +402,7 @@ function markdown(res: Record<string, unknown>, phases: PhaseResult[], prep: Pre
   L.push("");
   L.push("| Phase | Model | Set | n | Brier | Errors |");
   L.push("|---|---|---|---|---|---|");
-  for (const p of phases) for (const r of p.brier) L.push(`| ${p.label} | ${r.model}${stub ? " (stub)" : ""} | ${r.set_id} | ${r.n} | ${r.brier === null ? "-" : r.brier.toFixed(4)} | ${r.errors} |`);
+  for (const p of phases) for (const r of p.brier) L.push(`| ${p.label} | ${r.model} | ${r.set_id} | ${r.n} | ${r.brier === null ? "-" : r.brier.toFixed(4)} | ${r.errors} |`);
   L.push("");
   L.push(`Cleanup: ${JSON.stringify(res.cleanup)}`);
   L.push("");

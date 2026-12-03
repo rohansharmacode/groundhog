@@ -5,12 +5,15 @@ import type { RunMode, ScoreCard } from "../../lib/types";
 import { MOCK, type QuestionView } from "./api";
 import { mockPublic } from "./mock-public";
 
-export const MODELS = ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"] as const;
+export const MODELS = ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "glm-5-4", "kimi-k3-1-pro", "deepseek-4-1-flash-1017"] as const;
 export type Model = (typeof MODELS)[number];
 export const MODEL_LABEL: Record<string, string> = {
   "claude-haiku-5-5": "Haiku 5.5",
   "claude-sonnet-5-5": "Sonnet 5.5",
   "claude-opus-5-5": "Opus 5.5",
+  "glm-5-4": "GLM 5.4 (Verda)",
+  "kimi-k3-1-pro": "Kimi K3.1 Pro (Verda)",
+  "deepseek-4-1-flash-1017": "DeepSeek V4.1 Flash (Verda)",
 };
 export const modelLabel = (m: string) => MODEL_LABEL[m] ?? m;
 

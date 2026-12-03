@@ -13,6 +13,7 @@ import { EventLog, type LogLine } from "./components/EventLog";
 import { CommandPalette, type Command } from "./components/CommandPalette";
 import { Timeline, type Span } from "./components/Timeline";
 import { Toasts, type Toast } from "./components/Toasts";
+import { Wall } from "./components/Wall";
 import { Num } from "./lib/useTween";
 import "./globals.css";
 
@@ -258,11 +259,11 @@ export default function Home() {
   const balNum = Number(balance);
 
   const labels: [string, string][] = [];
-  if (replay || cur?.replay) labels.push(["REPLAY", "accent"]);
-  if (MOCK) labels.push(["MOCK API", "warn"]);
-  if (stub) labels.push(["STUB MODEL · NOT A REAL RESULT", "bad"]);
-  if (cur?.run.contaminated) labels.push(["CONTAMINATED", "bad"]);
-  if (cur?.degraded) labels.push(["DEGRADED: date filter only", "warn"]);
+  if (replay || cur?.replay) labels.push(["Replay", "accent"]);
+  if (MOCK) labels.push(["Mock data", "warn"]);
+  if (stub) labels.push(["Stub model, not a real result", "bad"]);
+  if (cur?.run.contaminated) labels.push(["Contaminated: the model may have seen the answers", "bad"]);
+  if (cur?.degraded) labels.push(["Degraded: date filter only", "warn"]);
 
   const commands: Command[] = [
     { id: "run-f", group: "Run", label: "Run frozen backtest", hint: "as of the cutoff", run: () => runMode("frozen"), disabled: busy },
@@ -285,18 +286,17 @@ export default function Home() {
       <div className="grain" aria-hidden />
 
       <header className="bar">
-        <div className="mark"><i>groundhog</i><span>bt/0.3</span></div>
+        <div className="mark">Groundhog</div>
 
         <div className="ctl">
-          <span className="kv" title="Question set"><em>set</em>{SET_ID}</span>
-          <span className="kv" title="as_of: the web is frozen at this time"><em>t₀</em>{asOf ? asOf.slice(0, 10) : "–"}</span>
-          <span className="kv" title="Model"><em>model</em>{cur?.run.model ?? MODEL}</span>
+          <span className="kv" title="Question set">{SET_ID}</span>
+          <span className="kv dim" title="Model">{cur?.run.model ?? MODEL}</span>
           <div className={`toggle ${mode}`} role="tablist">
             <span className="thumb" />
-            <button className={mode === "frozen" ? "on" : ""} onClick={() => pickMode("frozen")} title="Every search and page read is served as of t₀">frozen</button>
-            <button className={mode === "live" ? "on" : ""} onClick={() => pickMode("live")} title="Same agent and tools, today's web">control</button>
+            <button className={mode === "frozen" ? "on" : ""} onClick={() => pickMode("frozen")} title="Every search and page read is served as of the cutoff">Frozen web</button>
+            <button className={mode === "live" ? "on" : ""} onClick={() => pickMode("live")} title="Same agent and tools, today's web">Live web</button>
           </div>
-          <button className={`pill ${replay ? "on" : ""}`} onClick={() => setReplay((r) => !r)} title="Replay a finished run">replay</button>
+          <button className={`pill ${replay ? "on" : ""}`} onClick={() => setReplay((r) => !r)} title="Replay a finished run">Replay</button>
         </div>
 
         <span className="spacer" />
@@ -304,11 +304,11 @@ export default function Home() {
         <div className={`credits ${rate > 0 ? "burning" : ""} ${balNum <= 0 ? "zero" : balNum < 20 ? "low" : ""}`} title="Prepaid CREEM credits. 1 credit = 1 search or 1 page read.">
           <Sparkline pts={burn} w={64} h={20} />
           <span className="cr-n">{Number.isFinite(balNum) ? <Num value={balNum} /> : balance}</span>
-          <span className="cr-u">cr</span>
-          <button className="cr-add" onClick={topUp} disabled={!cur} title="Top up">+</button>
+          <span className="cr-u">credits</span>
+          <button className="cr-add" onClick={topUp} disabled={!cur}>Top up</button>
         </div>
         <button className={`go ${busy ? "busy" : ""}`} onClick={run} disabled={busy} title="Run (Ctrl+Enter)">
-          {busy ? <><span className="dot running" />running</> : <>run <span className="arr">→</span></>}
+          {busy ? <><span className="dot running" />Running</> : <>Run backtest</>}
         </button>
       </header>
 
@@ -318,60 +318,56 @@ export default function Home() {
       {error && <div className="err" onClick={() => setError(null)}>{error}</div>}
 
       <section className="hero">
-        <div className="hero-l">
-          <div className="eyebrow">
+        <Wall qs={qs} mode={tab} asOf={asOf} />
+        <div className="progress">
+          <div className="barcode">
+            {(qs.length ? qs : Array.from({ length: 20 }, () => null)).map((q, i) => (
+              <span key={i} className={`${q?.status ?? ""} ${q && focusQ === q.question_id ? "focus" : ""}`} title={q ? `${q.question_id}: ${q.status.replace("_", " ")}` : ""}
+                onClick={() => q && setFocusQ(focusQ === q.question_id ? null : q.question_id)} />
+            ))}
+          </div>
+          <p className="status-line">
             <span className={`dot ${paused ? "paused_payment" : runStatus === "running" ? "running" : runStatus === "done" ? "done" : "queued"}`} />
-            {tab === "frozen" ? "frozen" : "control"} · {runStatus}{cur ? ` · ${cur.run.id}` : ""}
-          </div>
-          <div className="big" key={`${tab}-${cur?.score ? "s" : "p"}`}>
-            {cur?.score ? <><Num value={cur.score.brier_agent_all} digits={3} ms={1100} /><sub>brier</sub></>
-              : <><Num value={done} /><span className="of">/{qs.length || 0}</span><sub>resolved</sub></>}
-          </div>
-          <div className="micro">
-            <div><b>{dur(elapsed)}</b><span>elapsed</span></div>
-            <div><b><Num value={calls} /></b><span>searches</span></div>
-            <div><b><Num value={served} /></b><span>docs</span></div>
-            <div className={leaked > 0 ? "bad" : ""}><b><Num value={leaked} /></b><span>leaked{served ? ` · ${leakPct}%` : ""}</span></div>
-          </div>
-        </div>
-        <div className="hero-r">
-          <ScorePanel frozen={views.frozen} live={views.live} />
-        </div>
-        <div className="barcode">
-          {(qs.length ? qs : Array.from({ length: 20 }, () => null)).map((q, i) => (
-            <span key={i} className={`${q?.status ?? ""} ${q && focusQ === q.question_id ? "focus" : ""}`} title={q ? `${q.question_id} · ${q.status}` : ""}
-              onClick={() => q && setFocusQ(focusQ === q.question_id ? null : q.question_id)} />
-          ))}
+            {cur
+              ? <>{tab === "frozen" ? "Frozen run" : "Live run"} {paused ? "paused for payment" : runStatus === "done" ? "finished" : "running"}. <Num value={done} /> of {qs.length} questions answered in {dur(elapsed)}, <Num value={calls} /> searches.</>
+              : <>No run yet. Pick frozen or live web, then run a backtest.</>}
+          </p>
         </div>
       </section>
 
-      <section className="stage">
-        <h3 className="sec"><span>01</span>trace</h3>
-        <Timeline qs={qs} spans={spans[tab]} start={started[tab]} now={ended[tab] ?? now} marks={marks} />
+      <section className="split">
+        <div className="stage">
+          <h3 className="sec">Run trace</h3>
+          <Timeline qs={qs} spans={spans[tab]} start={started[tab]} now={ended[tab] ?? now} marks={marks} />
+        </div>
+        <div>
+          <h3 className="sec">Score</h3>
+          <ScorePanel frozen={views.frozen} live={views.live} />
+        </div>
       </section>
 
       <section className="split">
         <div>
-          <h3 className="sec"><span>02</span>forecast <i>vs</i> market</h3>
-          {qs.length ? <ForecastChart qs={qs} /> : <div className="empty">—</div>}
+          <h3 className="sec">Forecasts against the market</h3>
+          {qs.length ? <ForecastChart qs={qs} /> : <div className="empty">Forecasts appear as each question is answered.</div>}
         </div>
         <div>
-          <h3 className="sec"><span>03</span>credits</h3>
+          <h3 className="sec">Credits</h3>
           <BurnChart pts={burn} marks={marks} />
         </div>
       </section>
 
       <section id="questions">
-        <h3 className="sec"><span>04</span>ledger</h3>
+        <h3 className="sec">Questions</h3>
         <QuestionTable qs={qs} focus={focusQ} onFocus={setFocusQ} />
       </section>
 
       <footer className={`ticker ${logOpen ? "open" : ""}`}>
         <button className="ticker-line" onClick={() => setLogOpen((o) => !o)}>
           <span className="live-dot" data-on={busy} />
-          {last ? <><span className={`lv ${last.lv}`}>{last.lv}</span><span className="msg">{last.msg}</span></> : <span className="msg dim">idle</span>}
+          {last ? <><span className={`lv ${last.lv}`}>{last.lv}</span><span className="msg">{last.msg}</span></> : <span className="msg dim">Waiting for a run</span>}
           <span className="spacer" />
-          <span className="dim">{log.length} ev {logOpen ? "▾" : "▴"}</span>
+          <span className="dim">{logOpen ? "Hide log" : `Log, ${log.length} events`}</span>
         </button>
         {logOpen && <EventLog lines={log} />}
       </footer>

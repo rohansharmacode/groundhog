@@ -135,7 +135,7 @@ export function BrierBars({ rows }: { rows: { label: string; v: number | null; n
     <div className="chart">
       <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Brier scores, lower is better">
         <line x1={x(0.25)} x2={x(0.25)} y1={0} y2={H - 18} stroke="var(--text-3)" strokeDasharray="3 3" />
-        <text x={x(0.25)} y={H - 4} textAnchor="middle" fill="var(--text-3)" fontFamily="var(--mono)" fontSize={10}>0.25 coin flip</text>
+        <text x={x(0.25)} y={H - 4} textAnchor="middle" fill="var(--text-3)" fontFamily="var(--mono)" fontSize={10}>coin flip</text>
         {rows.map((r, i) => {
           const cy = i * rowH + rowH / 2;
           return (

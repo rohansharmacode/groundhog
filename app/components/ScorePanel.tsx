@@ -18,23 +18,23 @@ export function ScorePanel({ frozen, live }: { frozen: RunView | null; live: Run
       <BrierBars
         rows={[
           { label: "frozen", v: a?.brier_agent_all ?? null, n: a?.n_all ?? 0, accent: true },
-          { label: "control", v: b?.brier_agent_all ?? null, n: b?.n_all ?? 0 },
+          { label: "live", v: b?.brier_agent_all ?? null, n: b?.n_all ?? 0 },
           { label: "market", v: a?.brier_market ?? b?.brier_market ?? null, n: a?.n_market ?? b?.n_market ?? 0 },
         ]}
       />
       <div className="score-foot">
-        {frozen?.run.contaminated && <span className="flag bad">frozen · contaminated</span>}
-        {live?.run.contaminated && <span className="flag bad">control · contaminated</span>}
-        {stub && <span className="flag bad">stub model · not a real result</span>}
-        {b && b.docs_leaked > 0 ? <span className="leak"><b>{b.docs_leaked}/{b.docs_served}</b> control docs from after t₀</span>
-          : b ? <span className="clean"><b>0/{b.docs_served}</b> control docs after t₀</span>
-          : a ? <span className="clean"><b>0/{a.docs_served}</b> frozen docs after t₀</span>
-          : <span className="dim">brier · lower is better · 0.25 = coin flip</span>}
-        {(a || b) && <button className="link" onClick={() => setMore((m) => !m)}>{more ? "less" : "details"}</button>}
+        {frozen?.run.contaminated && <span className="flag bad">Frozen run contaminated</span>}
+        {live?.run.contaminated && <span className="flag bad">Live run contaminated</span>}
+        {stub && <span className="flag bad">Stub model, not a real result</span>}
+        {b && b.docs_leaked > 0 ? <span className="leak"><b>{b.docs_leaked}/{b.docs_served}</b> live-web pages from after the cutoff</span>
+          : b ? <span className="clean"><b>0/{b.docs_served}</b> live-web pages after the cutoff</span>
+          : a ? <span className="clean"><b>0/{a.docs_served}</b> frozen pages after the cutoff</span>
+          : <span className="dim">Brier score, lower is better. 0.25 is a coin flip.</span>}
+        {(a || b) && <button className="link" onClick={() => setMore((m) => !m)}>{more ? "Hide details" : "Details"}</button>}
       </div>
       {more && (a || b) && (
         <table className="cmp">
-          <thead><tr><th /><th>frozen</th><th>control</th></tr></thead>
+          <thead><tr><th /><th>frozen</th><th>live</th></tr></thead>
           <tbody>
             <tr><td>brier, all</td><td className={best(a?.brier_agent_all, b?.brier_agent_all)}>{a ? `${f3(a.brier_agent_all)} n${a.n_all}` : "–"}</td><td className={best(b?.brier_agent_all, a?.brier_agent_all)}>{b ? `${f3(b.brier_agent_all)} n${b.n_all}` : "–"}</td></tr>
             <tr><td>brier, market subset</td><td>{a ? `${f3(a.brier_agent_market_subset)} n${a.n_market}` : "–"}</td><td>{b ? `${f3(b.brier_agent_market_subset)} n${b.n_market}` : "–"}</td></tr>

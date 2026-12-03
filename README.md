@@ -146,7 +146,14 @@ Honest speedups: a speedup is shown only when every compared phase has 0 item er
 
 Outside billing: the fleet bench does not use CREEM credits. The worker uses a pass-through meter and an in-memory database, so no credit is reserved or debited. Keenable and model calls are real and cost real money, and the results show those costs.
 
-Measured so far: stub model only, 6 items (2 per cutoff set), fleet of 3, three runs on 2026-12-03 (`fleet/results/*-stub.md`). Prepare took 23 s to 61 s; the saved snapshot is most of it (16 s to 54 s), pnpm install 3 s to 7 s. A sandbox from the snapshot was ready in 2.7 s to 4.5 s. Last run (`20261203-043222-stub.md`): end-to-end baseline A 10.6 s, baseline B 9.6 s, fleet 10.9 s. A stub question takes 0.2 s to 1.6 s, and each sandbox adds about 5 s to 8 s of fixed overhead (slice upload, tsx start, polling), so a stub run shows no speedup. It proves the plumbing and the cleanup. The real-model run is not done yet: it needs `ANTHROPIC_API_KEY`.
+Measured so far (real model, claude-haiku-5-5, 60 questions over 3 cutoff sets, 0 errors in every phase, all on 2026-12-03, boat type default):
+
+| Run | Baseline A (1 VM, conc. 1) | Baseline B (1 VM, conc. 8) | Fleet | Fleet vs A | Fleet vs B |
+|---|---|---|---|---|---|
+| [`20261203-045302.md`](fleet/results/20261203-045302.md), `--fleet-size 25` | 425.3 s | 68.6 s | 41.7 s (25 VMs) | 10.2x | 1.65x |
+| [`20261203-044240.md`](fleet/results/20261203-044240.md), default fleet of 30 | 421.5 s | 68.4 s | 81.8 s (30 VMs) | 5.15x | 0.84x |
+
+Times are end-to-end, sandbox starts included. The fleet of 30 is slower than baseline B: the boat plan allows 30 sandbox starts per minute, the start pacer runs at 25 per minute, so 5 sandboxes waited about 60 s (all ready at 66.1 s). A fleet of 25 starts in one minute (all ready at 5.2 s) and is the honest best number. With 2 to 3 questions per VM the fleet is bound by the slowest model call (item span 31.7 s), so more VMs do not help much. Cost: the fleet used 864 VM-seconds (0.0086 USD at list price) against 69 for baseline B; model and Keenable cost is the same in every phase (about 0.13 USD model, 0.66 USD Keenable). Brier is in the same range in all phases (0.12 to 0.25 per set). Earlier stub-model runs (`fleet/results/*-stub.md`) prove plumbing and cleanup only; a stub run shows no speedup.
 
 ## Video
 

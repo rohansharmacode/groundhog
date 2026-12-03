@@ -47,6 +47,7 @@ export default function Home() {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [cmdk, setCmdk] = useState(false);
   const [focusQ, setFocusQ] = useState<string | null>(null);
+  const [logOpen, setLogOpen] = useState(false);
   const toastId = useRef(0);
 
   const toast = useCallback((lv: Toast["lv"], title: string, body?: string) => {
@@ -267,164 +268,113 @@ export default function Home() {
     { id: "run-f", group: "Run", label: "Run frozen backtest", hint: "as of the cutoff", run: () => runMode("frozen"), disabled: busy },
     { id: "run-l", group: "Run", label: "Run control backtest", hint: "live web", run: () => runMode("live"), disabled: busy },
     { id: "replay", group: "Run", label: replay ? "Turn replay off" : "Turn replay on", run: () => setReplay((r) => !r) },
-    { id: "tab-f", group: "View", label: "Show frozen run", run: () => setTab("frozen") },
-    { id: "tab-l", group: "View", label: "Show control run", run: () => setTab("live") },
+    { id: "tab-f", group: "View", label: "Show frozen run", run: () => pickMode("frozen") },
+    { id: "tab-l", group: "View", label: "Show control run", run: () => pickMode("live") },
+    { id: "log", group: "View", label: "Toggle event log", run: () => setLogOpen((o) => !o) },
     { id: "topup", group: "Billing", label: "Top up credits", hint: "CREEM checkout", run: () => void topUp(), disabled: !cur },
     { id: "clear", group: "View", label: "Clear event log", run: () => setLog([]) },
     ...qs.map((q) => ({ id: `q-${q.question_id}`, group: "Questions", label: q.text, hint: q.question_id, run: () => { setFocusQ(q.question_id); document.getElementById("questions")?.scrollIntoView({ behavior: "smooth" }); } })),
   ];
+  const pickMode = (m: RunMode) => { setMode(m); setTab(m); };
   const active = busy && mode === tab;
+  const last = log[log.length - 1];
+  const leakPct = served ? Math.round((leaked / served) * 100) : 0;
 
   return (
-    <div className="shell">
-      <div className="bg-grid" aria-hidden />
-      <header className="topbar">
-        <div className="brand"><span className="brand-mark" />groundhog <small>backtest console</small></div>
-        <div className="crumbs">
-          <span>/</span><b>{SET_ID}</b><span>/</span><b key={cur?.run.id ?? "none"} className="swap">{cur?.run.id ?? "no run"}</b>
+    <div className={`app ${active ? "is-live" : ""} ${paused ? "is-paused" : ""}`}>
+      <div className="grain" aria-hidden />
+
+      <header className="bar">
+        <div className="mark"><i>groundhog</i><span>bt/0.3</span></div>
+
+        <div className="ctl">
+          <span className="kv" title="Question set"><em>set</em>{SET_ID}</span>
+          <span className="kv" title="as_of: the web is frozen at this time"><em>t₀</em>{asOf ? asOf.slice(0, 10) : "–"}</span>
+          <span className="kv" title="Model"><em>model</em>{cur?.run.model ?? MODEL}</span>
+          <div className={`toggle ${mode}`} role="tablist">
+            <span className="thumb" />
+            <button className={mode === "frozen" ? "on" : ""} onClick={() => pickMode("frozen")} title="Every search and page read is served as of t₀">frozen</button>
+            <button className={mode === "live" ? "on" : ""} onClick={() => pickMode("live")} title="Same agent and tools, today's web">control</button>
+          </div>
+          <button className={`pill ${replay ? "on" : ""}`} onClick={() => setReplay((r) => !r)} title="Replay a finished run">replay</button>
         </div>
+
         <span className="spacer" />
-        <button className="cmdk-btn" onClick={() => setCmdk(true)}>
-          <span>Search or run a command</span><span className="kbd">Ctrl</span><span className="kbd">K</span>
-        </button>
-        <div className="tags">{labels.map(([t, k]) => <span key={t} className={`tag ${k} pop`}>{t}</span>)}</div>
-        <div className={`meter ${rate > 0 ? "live" : ""}`} title="Prepaid CREEM credits. 1 credit = 1 search or 1 page read.">
-          <span className="lbl">Credits</span>
-          <Sparkline pts={burn} />
-          <span className={`bal ${balNum <= 0 ? "zero" : balNum < 20 ? "low" : ""}`}>{Number.isFinite(balNum) ? <Num value={balNum} /> : balance}</span>
-          <span className="rate">{rate > 0 ? `-${rate.toFixed(0)}/min` : "idle"}</span>
-          <button className="btn" onClick={topUp} disabled={!cur}>Top up</button>
+        <button className="pill ghost" onClick={() => setCmdk(true)} title="Command palette">⌘K</button>
+        <div className={`credits ${rate > 0 ? "burning" : ""} ${balNum <= 0 ? "zero" : balNum < 20 ? "low" : ""}`} title="Prepaid CREEM credits. 1 credit = 1 search or 1 page read.">
+          <Sparkline pts={burn} w={64} h={20} />
+          <span className="cr-n">{Number.isFinite(balNum) ? <Num value={balNum} /> : balance}</span>
+          <span className="cr-u">cr</span>
+          <button className="cr-add" onClick={topUp} disabled={!cur} title="Top up">+</button>
         </div>
+        <button className={`go ${busy ? "busy" : ""}`} onClick={run} disabled={busy} title="Run (Ctrl+Enter)">
+          {busy ? <><span className="dot running" />running</> : <>run <span className="arr">→</span></>}
+        </button>
       </header>
 
-      <div className="body">
-        <aside className="side">
-          <div className="side-h">Experiment</div>
-          <div className="field">
-            <span className="label">Question set</span>
-            <div className="value">{SET_ID}</div>
+      {labels.length > 0 && (
+        <div className="flags">{labels.map(([t, k]) => <span key={t} className={`flag ${k}`}>{t}</span>)}</div>
+      )}
+      {error && <div className="err" onClick={() => setError(null)}>{error}</div>}
+
+      <section className="hero">
+        <div className="hero-l">
+          <div className="eyebrow">
+            <span className={`dot ${paused ? "paused_payment" : runStatus === "running" ? "running" : runStatus === "done" ? "done" : "queued"}`} />
+            {tab === "frozen" ? "frozen" : "control"} · {runStatus}{cur ? ` · ${cur.run.id}` : ""}
           </div>
-          <div className="field">
-            <span className="label">as_of (cutoff, from set)</span>
-            <div className="value ro">{asOf ? asOfLabel(asOf) : "set by the question set"}</div>
+          <div className="big" key={`${tab}-${cur?.score ? "s" : "p"}`}>
+            {cur?.score ? <><Num value={cur.score.brier_agent_all} digits={3} ms={1100} /><sub>brier</sub></>
+              : <><Num value={done} /><span className="of">/{qs.length || 0}</span><sub>resolved</sub></>}
           </div>
-          <div className="field">
-            <span className="label">Model</span>
-            <div className="value ro">{cur?.run.model ?? MODEL}</div>
+          <div className="micro">
+            <div><b>{dur(elapsed)}</b><span>elapsed</span></div>
+            <div><b><Num value={calls} /></b><span>searches</span></div>
+            <div><b><Num value={served} /></b><span>docs</span></div>
+            <div className={leaked > 0 ? "bad" : ""}><b><Num value={leaked} /></b><span>leaked{served ? ` · ${leakPct}%` : ""}</span></div>
           </div>
-          <div className="field">
-            <span className="label">Web mode</span>
-            <div className={`seg ${mode}`}>
-              <span className="seg-thumb" />
-              <button className={mode === "frozen" ? "on" : ""} onClick={() => setMode("frozen")}>Frozen</button>
-              <button className={mode === "live" ? "on" : ""} onClick={() => setMode("live")}>Control (live)</button>
-            </div>
-            <span key={mode} className="fade-in" style={{ fontSize: 12, color: "var(--text-3)" }}>
-              {mode === "frozen" ? "Every search and page read is served as of the cutoff." : "Same agent and tools, reading today's web."}
-            </span>
-          </div>
-          <label className="switch">
-            <span>Replay a finished run</span>
-            <input type="checkbox" checked={replay} onChange={(e) => setReplay(e.target.checked)} />
-            <span className="knob" />
-          </label>
-          <button className={`btn primary block run-btn ${busy ? "busy" : ""}`} onClick={run} disabled={busy}>
-            {busy ? <><span className="dot running" />Running {MODE_LABEL[mode].toLowerCase()} run</> : <>Run {MODE_LABEL[mode].toLowerCase()} backtest <span className="kbd dark">Ctrl ↵</span></>}
-          </button>
+        </div>
+        <div className="hero-r">
+          <ScorePanel frozen={views.frozen} live={views.live} />
+        </div>
+        <div className="barcode">
+          {(qs.length ? qs : Array.from({ length: 20 }, () => null)).map((q, i) => (
+            <span key={i} className={`${q?.status ?? ""} ${q && focusQ === q.question_id ? "focus" : ""}`} title={q ? `${q.question_id} · ${q.status}` : ""}
+              onClick={() => q && setFocusQ(focusQ === q.question_id ? null : q.question_id)} />
+          ))}
+        </div>
+      </section>
 
-          <div className="side-h">Runs</div>
-          {(["frozen", "live"] as RunMode[]).map((m) => {
-            const v = views[m];
-            const n = v?.questions.length ?? 0, d = v?.questions.filter((q) => q.status === "done").length ?? 0;
-            return (
-              <button key={m} className={`runcard ${tab === m ? "on" : ""}`} onClick={() => setTab(m)}>
-                <div className="runcard-h">
-                  <span className={`dot ${v ? (v.run.status === "done" ? "done" : busy && mode === m ? "running" : "queued") : "queued"}`} />
-                  <span>{m === "frozen" ? "Frozen" : "Control"}</span>
-                  <span className="mono dim">{v?.run.id ?? "–"}</span>
-                </div>
-                <div className="runcard-p"><span style={{ width: `${n ? (d / n) * 100 : 0}%` }} /></div>
-                <div className="runcard-f mono">
-                  <span>{d}/{n || "–"}</span>
-                  <span>{v?.score ? `brier ${v.score.brier_agent_all.toFixed(3)}` : "brier hidden"}</span>
-                </div>
-              </button>
-            );
-          })}
+      <section className="stage">
+        <h3 className="sec"><span>01</span>trace</h3>
+        <Timeline qs={qs} spans={spans[tab]} start={started[tab]} now={ended[tab] ?? now} marks={marks} />
+      </section>
 
-          <div className="side-foot">
-            Brier = mean of (p - outcome)². Lower is better. 0.25 equals always answering 0.5.
-            Outcomes stay hidden until every question is done. 1 credit per search or page read.
-          </div>
-        </aside>
+      <section className="split">
+        <div>
+          <h3 className="sec"><span>02</span>forecast <i>vs</i> market</h3>
+          {qs.length ? <ForecastChart qs={qs} /> : <div className="empty">—</div>}
+        </div>
+        <div>
+          <h3 className="sec"><span>03</span>credits</h3>
+          <BurnChart pts={burn} marks={marks} />
+        </div>
+      </section>
 
-        <main className="main">
-          {error && (
-            <div className="error-bar slide-in"><span className="tag bad">ERROR</span>{error}<span className="x" onClick={() => setError(null)}>✕</span></div>
-          )}
+      <section id="questions">
+        <h3 className="sec"><span>04</span>ledger</h3>
+        <QuestionTable qs={qs} focus={focusQ} onFocus={setFocusQ} />
+      </section>
 
-          <section className={`panel hero ${active ? "active" : ""} ${paused ? "paused" : ""}`}>
-            <div className="panel-h">
-              <div className="tabs">
-                {(["frozen", "live"] as RunMode[]).map((m) => (
-                  <button key={m} className={tab === m ? "on" : ""} onClick={() => setTab(m)}>
-                    <span className={`dot ${views[m] ? (views[m]!.run.status === "done" ? "done" : busy && mode === m ? "running" : "queued") : "queued"}`} />
-                    {m === "frozen" ? "Frozen run" : "Control run"}
-                  </button>
-                ))}
-              </div>
-              <span className="spacer" />
-              <span className="st mono" style={{ fontSize: 12, color: paused ? "var(--warn)" : "var(--text-2)" }}>
-                <span className={`dot ${paused ? "paused_payment" : runStatus === "running" ? "running" : runStatus === "done" ? "done" : "queued"}`} style={{ marginRight: 6 }} />
-                {runStatus}
-              </span>
-            </div>
-            <div className="panel-b">
-              <div className="segbar">{(qs.length ? qs : Array.from({ length: 12 }, () => null)).map((q, i) => (
-                <span key={i} className={`${q?.status ?? ""} ${q && focusQ === q.question_id ? "focus" : ""}`} title={q ? `${q.question_id}: ${q.status}` : ""}
-                  onClick={() => q && setFocusQ(focusQ === q.question_id ? null : q.question_id)} />
-              ))}</div>
-            </div>
-            <div className="stats">
-              <div className="stat"><div className="k">Progress</div><div className="v"><Num value={done} /><small>/ {qs.length || "–"}</small></div></div>
-              <div className="stat"><div className="k">Elapsed</div><div className="v">{dur(elapsed)}</div></div>
-              <div className="stat"><div className="k">Searches</div><div className="v"><Num value={calls} /></div></div>
-              <div className="stat"><div className="k">Docs served</div><div className="v"><Num value={served} /></div></div>
-              <div className="stat"><div className="k">Docs leaked</div><div className={`v ${leaked > 0 ? "bad" : ""}`}><Num value={leaked} /><small>{served ? `${((leaked / served) * 100).toFixed(0)}%` : ""}</small></div></div>
-              <div className="stat"><div className="k">Brier</div><div className="v">{cur?.score ? <Num value={cur.score.brier_agent_all} digits={3} ms={900} /> : "–"}<small>{cur?.score ? `mkt ${cur.score.brier_market?.toFixed(3) ?? "–"}` : "hidden"}</small></div></div>
-            </div>
-          </section>
-
-          <div className="row2">
-            <section className="panel">
-              <div className="panel-h"><h2>Trace</h2><span className="hint">one lane per question, ticks are searches</span></div>
-              <div className="panel-b"><Timeline qs={qs} spans={spans[tab]} start={started[tab]} now={ended[tab] ?? now} marks={marks} /></div>
-            </section>
-            <section className="panel">
-              <div className="panel-h"><h2>Credit balance</h2><span className="hint">CREEM credits, live</span></div>
-              <div className="panel-b"><BurnChart pts={burn} marks={marks} /></div>
-            </section>
-          </div>
-
-          <div className="row2">
-            <section className="panel">
-              <div className="panel-h"><h2>Forecast vs market</h2><span className="hint">{MODE_LABEL[tab].toLowerCase()} run, probability of YES</span></div>
-              <div className="panel-b">{qs.length ? <ForecastChart qs={qs} /> : <div className="empty">No forecasts yet.</div>}</div>
-            </section>
-            <ScorePanel frozen={views.frozen} live={views.live} />
-          </div>
-
-          <section className="panel" id="questions">
-            <div className="panel-h"><h2>Questions</h2><span className="hint">sort by header, filter by chip, click a row for its trace</span></div>
-            <QuestionTable qs={qs} focus={focusQ} onFocus={setFocusQ} />
-          </section>
-
-          <section className="panel">
-            <div className="panel-h"><h2>Event log</h2><span className="live-dot" data-on={busy} /><span className="spacer" /><span className="hint mono">{log.length} lines</span></div>
-            <EventLog lines={log} />
-          </section>
-        </main>
-      </div>
+      <footer className={`ticker ${logOpen ? "open" : ""}`}>
+        <button className="ticker-line" onClick={() => setLogOpen((o) => !o)}>
+          <span className="live-dot" data-on={busy} />
+          {last ? <><span className={`lv ${last.lv}`}>{last.lv}</span><span className="msg">{last.msg}</span></> : <span className="msg dim">idle</span>}
+          <span className="spacer" />
+          <span className="dim">{log.length} ev {logOpen ? "▾" : "▴"}</span>
+        </button>
+        {logOpen && <EventLog lines={log} />}
+      </footer>
 
       <CommandPalette open={cmdk} onClose={() => setCmdk(false)} commands={commands} />
       <Toasts items={toasts} onDismiss={(id) => setToasts((t) => t.filter((x) => x.id !== id))} />

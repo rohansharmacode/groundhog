@@ -9,7 +9,7 @@ export interface Span { s: number; e: number | null }
 /** Run timeline: one lane per question, a bar from first "running" to "done". Like a trace view. */
 export function Timeline({ qs, spans, start, now, marks }: { qs: QuestionView[]; spans: Record<string, Span>; start: number | null; now: number; marks: BurnMark[] }) {
   const [hover, setHover] = useState<string | null>(null);
-  if (!start || qs.length === 0) return <div className="empty">The trace appears when a run starts.</div>;
+  if (!start || qs.length === 0) return <div className="empty">no run yet</div>;
   const ends = Object.values(spans).map((s) => s.e ?? now);
   const end = Math.max(start + 5_000, now, ...ends);
   const pos = (t: number) => ((t - start) / (end - start)) * 100;

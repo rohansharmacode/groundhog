@@ -60,7 +60,7 @@ export function QuestionTable({ qs, focus, onFocus }: { qs: QuestionView[]; focu
     return qs.filter(keep).sort((a, b) => (val(a) - val(b)) * sort.dir || idx.get(a.question_id)! - idx.get(b.question_id)!);
   }, [qs, sort, filter]);
 
-  if (qs.length === 0) return <div className="empty">No run loaded. Press <span className="kbd">Ctrl</span> <span className="kbd">K</span> or Run to start.</div>;
+  if (qs.length === 0) return <div className="empty">press <span className="kbd">run</span> or <span className="kbd">⌘K</span></div>;
 
   const counts: Record<Filter, number> = {
     all: qs.length,
@@ -80,7 +80,7 @@ export function QuestionTable({ qs, focus, onFocus }: { qs: QuestionView[]; focu
       <div className="chips">
         {(["all", "active", "done", "leaked", "disagree"] as Filter[]).map((f) => (
           <button key={f} className={`chip ${filter === f ? "on" : ""}`} onClick={() => setFilter(f)}>
-            {f === "disagree" ? "|Δ| ≥ 15pt" : f}<span className="n">{counts[f]}</span>
+            {f === "disagree" ? "|Δ|≥15" : f}<span className="n">{counts[f]}</span>
           </button>
         ))}
       </div>
@@ -88,13 +88,12 @@ export function QuestionTable({ qs, focus, onFocus }: { qs: QuestionView[]; focu
       <table className="tbl">
         <thead>
           <tr>
-            {th("idx", "#")}<th>Question</th>{th("status", "Status")}
-            {th("calls", "Calls", "r")}{th("docs", "Docs", "r")}{th("leaked", "Leaked", "r")}
-            {th("p", "Forecast vs market")}{th("delta", "Δ", "r")}<th className="r">Outcome</th>{th("brier", "Brier", "r")}
+            {th("idx", "#")}<th>question</th>{th("status", "")}
+            {th("docs", "docs", "r")}{th("p", "p · market")}{th("delta", "Δ", "r")}<th className="r">out</th>{th("brier", "brier", "r")}
           </tr>
         </thead>
         <tbody>
-          {rows.length === 0 && <tr><td colSpan={10} className="empty">No question matches this filter.</td></tr>}
+          {rows.length === 0 && <tr><td colSpan={8} className="empty">none</td></tr>}
           {rows.map((q) => {
             const i = qs.indexOf(q);
             const p = q.probability, m = q.market_prob_at_as_of;
@@ -104,11 +103,9 @@ export function QuestionTable({ qs, focus, onFocus }: { qs: QuestionView[]; focu
               <Fragment key={q.question_id}>
                 <tr className={`q ${isOpen ? "open" : ""} ${flash.has(q.question_id) ? "flash" : ""}`} onClick={() => setOpen(isOpen ? null : q.question_id)}>
                   <td className="qid">{String(i + 1).padStart(2, "0")}</td>
-                  <td className="qtext"><div>{q.text}</div><div className="qid">{q.question_id}</div></td>
-                  <td><span className="st"><span className={`dot ${q.status}`} />{STATUS[q.status]}</span></td>
-                  <td className="r num">{q.queries.length}</td>
-                  <td className="r num">{q.docs_served}</td>
-                  <td className="r num" style={{ color: q.docs_leaked > 0 ? "var(--bad)" : "var(--text-3)" }}>{q.docs_leaked}</td>
+                  <td className="qtext" title={q.text}>{q.text}</td>
+                  <td><span className="st" title={STATUS[q.status]}><span className={`dot ${q.status}`} /></span></td>
+                  <td className="r num">{q.docs_served}{q.docs_leaked > 0 && <span className="lk"> +{q.docs_leaked}</span>}</td>
                   <td>
                     <div className="pbar">
                       <div className="track">
@@ -116,22 +113,22 @@ export function QuestionTable({ qs, focus, onFocus }: { qs: QuestionView[]; focu
                         {m !== null && <div className="mk" style={{ left: `calc(${m * 100}% - 1px)` }} title={`market ${pct(m)}`} />}
                       </div>
                       <span className="num">{pct(p)}</span>
-                      <span className="num" style={{ color: "var(--text-3)" }}>/ {pct(m)}</span>
+                      <span className="num dim">{pct(m)}</span>
                     </div>
                   </td>
                   <td className="r num" style={{ color: "var(--text-2)" }}>{d === null ? "–" : `${d > 0 ? "+" : ""}${(d * 100).toFixed(0)}`}</td>
-                  <td className="r num">{q.outcome === null ? <span style={{ color: "var(--text-3)" }}>hidden</span> : q.outcome ? "YES" : "NO"}</td>
+                  <td className="r num">{q.outcome === null ? <span className="dim">·</span> : q.outcome ? "YES" : "NO"}</td>
                   <td className="r num">{q.outcome !== null && p !== null ? f3(brier(p, q.outcome)) : "–"}</td>
                 </tr>
                 {isOpen && (
-                  <tr className="trace-row"><td colSpan={10} style={{ padding: 0, background: "var(--panel-2)" }}>
+                  <tr className="trace-row"><td colSpan={8} style={{ padding: 0, background: "var(--panel-2)" }}>
                     <div className="trace">
                       <div>
-                        <h4>web_search queries</h4>
+                        <h4>queries</h4>
                         {q.queries.length ? <ol>{q.queries.map((s, k) => <li key={k}>{s}</li>)}</ol> : <span style={{ color: "var(--text-3)" }}>none yet</span>}
                       </div>
                       <div>
-                        <h4>Hosts served</h4>
+                        <h4>hosts</h4>
                         {q.hosts.length ? q.hosts.map((h) => <span key={h} className="tag host">{h}</span>) : <span style={{ color: "var(--text-3)" }}>none yet</span>}
                       </div>
                     </div>

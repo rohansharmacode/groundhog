@@ -75,7 +75,7 @@ export default function LeaderboardPage() {
             <div className="card-f">
               <span><i className="lg-fill" />best run</span><span><i className="lg-latest" />latest run</span><span><i className="lg-coin" />0.25, always 50%</span>
               <span className="spacer" />
-              <span className="dim">Compare &quot;vs market&quot; only on questions with a market price ({lb.models[0]!.best.n_market} of {lb.models[0]!.best.n})</span>
+              <span className="dim">Market comparison uses only questions with a market price ({lb.models[0]!.best.n_market} of {lb.models[0]!.best.n}).</span>
             </div>
           )}
         </section>

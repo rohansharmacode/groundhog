@@ -16,9 +16,9 @@ export function ForecastChart({ qs }: { qs: QuestionView[] }) {
   return (
     <div className="chart">
       <div className="legend">
-        <span><i style={{ background: "var(--accent)" }} />Agent forecast</span>
-        <span><i style={{ background: "transparent", border: "2px solid var(--text-3)", borderRadius: 1, width: 3 }} />Market at as_of</span>
-        <span><i style={{ background: "transparent", border: "1.5px solid var(--text)" }} />Outcome</span>
+        <span><i style={{ background: "var(--accent)" }} />agent</span>
+        <span><i style={{ background: "transparent", border: "2px solid var(--text-3)", borderRadius: 1, width: 3 }} />market</span>
+        <span><i style={{ background: "transparent", border: "1.5px solid var(--text)" }} />outcome</span>
       </div>
       <svg viewBox={`0 0 ${W} ${H}`} onMouseLeave={() => setHover(null)} role="img" aria-label="Forecast against market per question">
         <g className="grid">
@@ -67,7 +67,7 @@ export function BurnChart({ pts, marks }: { pts: BurnPoint[]; marks: BurnMark[] 
   const ref = useRef<SVGSVGElement>(null);
   const [hi, setHi] = useState<number | null>(null);
   const H = 150, L = 40, R = 10, T = 10, B = 20;
-  if (pts.length < 2) return <div className="empty">Collecting balance samples.</div>;
+  if (pts.length < 2) return <div className="empty">sampling…</div>;
   const t0 = pts[0]!.t, t1 = Math.max(pts[pts.length - 1]!.t, t0 + 10_000);
   const vmax = Math.max(10, ...pts.map((p) => p.v)) * 1.1;
   const x = (t: number) => L + ((t - t0) / (t1 - t0)) * (W - L - R);
@@ -128,22 +128,23 @@ export function BurnChart({ pts, marks }: { pts: BurnPoint[]; marks: BurnMark[] 
 
 /** Horizontal bars for Brier scores. Lower is better. Reference line at 0.25 (always 0.5). */
 export function BrierBars({ rows }: { rows: { label: string; v: number | null; n: number; accent?: boolean }[] }) {
-  const L = 150, R = 50, rowH = 24, H = rows.length * rowH + 22;
+  const L = 74, R = 56, rowH = 30, H = rows.length * rowH + 22;
   const max = 0.5;
   const x = (v: number) => L + (Math.min(v, max) / max) * (W - L - R);
   return (
     <div className="chart">
       <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Brier scores, lower is better">
         <line x1={x(0.25)} x2={x(0.25)} y1={0} y2={H - 18} stroke="var(--text-3)" strokeDasharray="3 3" />
-        <text x={x(0.25)} y={H - 4} textAnchor="middle" fill="var(--text-3)" fontFamily="var(--mono)" fontSize={10}>0.25 = always 0.5</text>
+        <text x={x(0.25)} y={H - 4} textAnchor="middle" fill="var(--text-3)" fontFamily="var(--mono)" fontSize={10}>coin flip</text>
         {rows.map((r, i) => {
           const cy = i * rowH + rowH / 2;
           return (
             <g key={r.label}>
-              <text x={0} y={cy + 4} fill="var(--text-2)" fontSize={12}>{r.label}</text>
-              <rect x={L} y={cy - 5} width={W - L - R} height={10} rx={2} fill="var(--line)" opacity={0.5} />
-              {r.v !== null && <rect x={L} y={cy - 5} width={Math.max(2, x(r.v) - L)} height={10} rx={2} fill={r.accent ? "var(--accent)" : "var(--text-3)"} style={{ transition: "width 0.6s" }} />}
-              <text x={W - R + 6} y={cy + 4} fill="var(--text)" fontFamily="var(--mono)" fontSize={11}>{f3(r.v)}</text>
+              <text x={0} y={cy + 4} fill="var(--text-2)" fontFamily="var(--mono)" fontSize={12}>{r.label}</text>
+              <line x1={L} x2={W - R} y1={cy} y2={cy} stroke="var(--line)" strokeDasharray="1 3" />
+              {r.v !== null && <rect x={L} y={cy - 3} width={Math.max(2, x(r.v) - L)} height={6} rx={1} fill={r.accent ? "var(--accent)" : "var(--text-3)"} style={{ transition: "width 0.9s cubic-bezier(.22,1,.36,1)" }} className={r.accent ? "glow" : ""} />}
+              {r.v !== null && <circle cx={x(r.v)} cy={cy} r={3} fill={r.accent ? "var(--accent)" : "var(--text-2)"} />}
+              <text x={W - R + 10} y={cy + 4} fill={r.v === null ? "var(--text-3)" : "var(--text)"} fontFamily="var(--mono)" fontSize={13}>{r.v === null ? "···" : f3(r.v)}</text>
             </g>
           );
         })}

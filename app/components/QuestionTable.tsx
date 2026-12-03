@@ -1,5 +1,6 @@
 "use client";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Glyph } from "./Glyph";
 import type { QuestionView } from "../lib/api";
 import { brier, f3, pct } from "../lib/format";
 
@@ -106,7 +107,7 @@ export function QuestionTable({ qs, focus, onFocus, query = "" }: { qs: Question
                 <tr data-q={q.question_id} className={`q ${isOpen ? "open" : ""} ${flash.has(q.question_id) ? "flash" : ""}`} onClick={() => setOpen(q.question_id)}>
                   <td className="qid">{String(i + 1).padStart(2, "0")}</td>
                   <td className="qtext" title={q.text}>{q.text}</td>
-                  <td><span className={`badge st-${q.status}`}><span className={`dot ${q.status}`} />{STATUS[q.status]}</span></td>
+                  <td><span className={`stat st-${q.status}`}><Glyph kind={q.status} />{STATUS[q.status]}</span></td>
                   <td className="r num">{q.queries.length || <span className="dim">0</span>}</td>
                   <td className="r num">{q.docs_served}{q.docs_leaked > 0 && <span className="lk"> +{q.docs_leaked}</span>}</td>
                   <td>

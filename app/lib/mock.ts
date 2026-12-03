@@ -16,6 +16,22 @@ for (const mode of ["frozen", "live"] as const) {
   });
 }
 
+// Keep mock state across a reload in this tab, so reload behaviour can be tested like the real server.
+const KEY = "groundhog.mock";
+function load() {
+  try {
+    const raw = typeof sessionStorage !== "undefined" ? sessionStorage.getItem(KEY) : null;
+    if (!raw) return;
+    const st = JSON.parse(raw) as { balance: number; runs: [string, { run: Run; done: number }][] };
+    balance = st.balance;
+    for (const [id, r] of st.runs) runs.set(id, r);
+  } catch { /* ignore */ }
+}
+function save() {
+  try { if (typeof sessionStorage !== "undefined") sessionStorage.setItem(KEY, JSON.stringify({ balance, runs: [...runs] })); } catch { /* ignore */ }
+}
+load();
+
 type Q = (typeof data.questions)[number];
 
 function score(mode: "frozen" | "live", n: number): ScoreCard {
@@ -49,6 +65,7 @@ export const mockApi: Api = {
       status: "running", contaminated: mode === "live",
     };
     runs.set(id, { run, done: 0 });
+    save();
     return run;
   },
   async execute(run_id) {
@@ -68,6 +85,7 @@ export const mockApi: Api = {
     balance -= COST;
     r.done += 1;
     if (r.done === data.questions.length) r.run.status = "done";
+    save();
   },
   async getRun(run_id): Promise<RunView> {
     const r = runs.get(run_id);
@@ -93,7 +111,7 @@ export const mockApi: Api = {
   async checkout(pack_id) {
     // Mock payment completes by itself after 4 s. Same single pack as lib/creem.ts.
     if (pack_id !== "pack_1k") throw new Error(`HTTP 400 on /checkout: unknown pack ${pack_id}`);
-    setTimeout(() => { balance += 1000; }, 4000);
+    setTimeout(() => { balance += 1000; save(); }, 4000);
     return { checkout_url: "https://example.invalid/mock-checkout" };
   },
   async confirmCheckout(checkout_id) {

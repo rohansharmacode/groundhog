@@ -8,7 +8,9 @@ import { dur, pct, STUB_MODEL_ID } from "./lib/format";
 import { PaymentDialog } from "./components/PaymentDialog";
 import { QuestionTable } from "./components/QuestionTable";
 import { ScorePanel } from "./components/ScorePanel";
-import { BurnChart, ForecastChart, Sparkline, type BurnMark, type BurnPoint } from "./components/Charts";
+import { ForecastChart, type BurnMark, type BurnPoint } from "./components/Charts";
+import { CreditMeter } from "./components/CreditMeter";
+import { Glyph, type GlyphKind } from "./components/Glyph";
 import { EventLog, type LogLine } from "./components/EventLog";
 import { CommandPalette, type Command } from "./components/CommandPalette";
 import { Timeline, type Span } from "./components/Timeline";
@@ -38,6 +40,8 @@ export default function Home() {
   const [replay, setReplay] = useState(false);
   const [views, setViews] = useState<Record<RunMode, RunView | null>>({ frozen: null, live: null });
   const [busy, setBusy] = useState(false);
+  /** The web of the run in progress. The header toggle can change while it runs. */
+  const [runM, setRunM] = useState<RunMode>("frozen");
   const [error, setError] = useState<string | null>(null);
   const [pay, setPay] = useState<{ info: PaymentRequired; url: string | null; runId: string } | null>(null);
   const [burn, setBurn] = useState<BurnPoint[]>([]);
@@ -62,7 +66,25 @@ export default function Home() {
   const searchRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    try { const h = JSON.parse(localStorage.getItem("groundhog.history") ?? "[]"); if (Array.isArray(h)) setHistory(h); } catch { /* ignore */ }
+    let h: HistoryEntry[] = [];
+    try { const x = JSON.parse(localStorage.getItem("groundhog.history") ?? "[]"); if (Array.isArray(x)) h = x; } catch { /* ignore */ }
+    setHistory(h);
+    // A checkout return restores its own run.
+    if (new URL(window.location.href).searchParams.get("checkout_id")) return;
+    const pick = (m: RunMode) => h.find((e) => e.mode === m && !e.replay);
+    const newest = h.find((e) => !e.replay);
+    void (async () => {
+      for (const m of ["frozen", "live"] as const) {
+        const e = pick(m);
+        if (!e) continue;
+        try {
+          const v = await api.getRun(e.id);
+          prevViews.current[m] = v;
+          setViews((p) => (p[m] ? p : { ...p, [m]: v }));
+        } catch { /* the run is gone, keep the history row */ }
+      }
+      if (newest) { setTab(newest.mode); setMode(newest.mode); }
+    })();
   }, []);
   useEffect(() => { try { localStorage.setItem("groundhog.history", JSON.stringify(history)); } catch { /* ignore */ } }, [history]);
 
@@ -135,7 +157,9 @@ export default function Home() {
   /** Wait until the balance covers the call, then return. */
   async function waitForPayment(need: string): Promise<boolean> {
     while (!cancelled.current) {
-      await new Promise((r) => setTimeout(r, 1500));
+      // Check for Cancel often, so the banner updates at once.
+      for (let i = 0; i < 5 && !cancelled.current; i++) await new Promise((r) => setTimeout(r, 300));
+      if (cancelled.current) break;
       const a = await api.account();
       setBalance(a.balance);
       if (creditsAtLeast(a.balance, need)) return true;
@@ -150,6 +174,7 @@ export default function Home() {
     setBusy(true);
     cancelled.current = false;
     const m = resume?.mode ?? mode;
+    setRunM(m);
     if (resume) setMode(m);
     setTab(m);
     try {
@@ -164,7 +189,7 @@ export default function Home() {
       }
       if (resume) {
         id = resume.id;
-        push("info", `resume ${id} after checkout`);
+        push("info", `resume ${id}`);
       } else {
         push("info", `POST /v1/runs set=${SET_ID} mode=${m} model=${MODEL}`);
         const r = await api.createRun(SET_ID, m, MODEL);
@@ -279,7 +304,9 @@ export default function Home() {
     try {
       const c = await api.checkout(process.env.NEXT_PUBLIC_TOPUP_PACK ?? lastPacks.current[0]?.id ?? "pack_1k", target.run.id);
       push("info", "checkout created");
-      if (c.checkout_url.startsWith("https://")) window.open(c.checkout_url, "_blank", "noreferrer");
+      if (MOCK) toast("info", "Mock checkout", "1,000 test credits arrive in a few seconds.");
+      else if (c.checkout_url.startsWith("https://")) window.open(c.checkout_url, "_blank", "noreferrer");
+      else setError("Checkout did not return a valid link.");
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -317,6 +344,8 @@ export default function Home() {
   const rate = recent.length > 1 ? Math.max(0, ((recent[0]!.v - recent[recent.length - 1]!.v) / (recent[recent.length - 1]!.t - recent[0]!.t)) * 60_000) : 0;
   const balNum = Number(balance);
   const rows = ledger(burn);
+  /** Reference for the meter: the highest balance seen, so a fresh top up reads as full. */
+  const creditFull = Math.max(1, Number.isFinite(balNum) ? balNum : 0, ...burn.map((p) => p.v));
 
   const labels: [string, string][] = [];
   if (replay || cur?.replay) labels.push(["REPLAY", "accent"]);
@@ -409,6 +438,7 @@ export default function Home() {
   const active = busy && mode === tab;
   const last = log[log.length - 1];
   const leakPct = served ? Math.round((leaked / served) * 100) : 0;
+  const spentLive = st ? rows.filter((r) => r.delta < 0 && r.t >= st && r.t <= (ended[tab] ?? now)).reduce((s, r) => s - r.delta, 0) : null;
   const otherName = other === "frozen" ? "Frozen run" : "Live run";
 
   const bm = score?.brier_market ?? null;
@@ -426,7 +456,7 @@ export default function Home() {
       cls: served ? (leaked > 0 ? "bad" : "good") : "" },
     { k: "Pages read", v: <Num value={served} />, s: `${calls} searches`, tip: "Pages served to the agent, and how many web searches it ran." },
     { k: "Elapsed", v: dur(elapsed), s: rate > 0 ? `${rate.toFixed(0)} credits a minute` : "idle", tip: "Wall time of this run and the current credit burn rate.", cls: rate > 0 ? "live" : "" },
-    { k: "Credits spent", v: score ? <Num value={score.credits_spent} /> : "–", s: score ? "$" + Number(score.keenable_cost_usd).toFixed(3) + " search cost" : "1 credit per search or page", tip: "CREEM credits this run used, and what the searches cost us." },
+    { k: "Credits spent", v: score ? <Num value={score.credits_spent} /> : spentLive !== null ? <Num value={spentLive} /> : "–", s: score ? "$" + Number(score.keenable_cost_usd).toFixed(3) + " search cost" : spentLive !== null ? "so far, from the balance" : "1 credit per search or page", tip: "CREEM credits this run used, and what the searches cost us." },
     { k: "Balance", v: Number.isFinite(balNum) ? <Num value={balNum} /> : balance, s: balNum <= 0 ? "Empty. Top up to run" : balNum < 20 ? "Low. Top up soon" : "Enough to run", tip: "Prepaid credits left on the account.",
       cls: balNum <= 0 ? "bad" : balNum < 20 ? "warn" : "good" },
   ];
@@ -436,18 +466,26 @@ export default function Home() {
   type Next = { tone: "good" | "bad" | "warn" | "info"; step: number; title: string; body: string; act?: { label: string; run: () => void } };
   const finalNext = (): Next => {
     const a = views.frozen?.score, b = views.live?.score;
-    const lk = b?.docs_leaked ?? 0;
+    const lk = b?.docs_leaked ?? 0, fk = a?.docs_leaked ?? 0;
     return {
-      tone: lk > 0 ? "bad" : "good", step: 3,
-      title: lk > 0 ? `The live web leaked ${lk} pages from after the cutoff` : "No leaks on either web",
+      tone: lk > 0 || fk > 0 ? "bad" : "good", step: 3,
+      title: fk > 0 ? `The frozen web leaked ${fk} pages from after the cutoff` : lk > 0 ? `The live web leaked ${lk} pages from after the cutoff` : "No leaks on either web",
       body: `Frozen Brier ${a ? a.brier_agent_all.toFixed(3) : "–"} is the honest score. Live Brier ${b ? b.brier_agent_all.toFixed(3) : "–"} ${lk > 0 ? "looks better only because it read the future." : "matches it."}`,
       act: { label: "Open comparison", run: goCompare },
     };
   };
-  const next: Next = paused
+  const resumeCur = () => { if (cur) void runRef.current({ id: cur.run.id, mode: cur.run.mode }); };
+  const stopped = !busy && !!cur && !cur.replay && cur.run.status !== "done" && cur.run.status !== "error";
+  const next: Next = paused && pay
     ? { tone: "bad", step: fz ? 2 : 1, title: "Run paused: out of credits", body: "The agent stopped before its next search. Pay with the test card in the dialog and the run picks up where it left off." }
+    : replay && !busy && !cur?.replay
+    ? (REPLAY_IDS[mode]
+      ? { tone: "info", step: mode === "frozen" ? 1 : 2, title: `Replay is on: Run loads the recorded ${mode} run`, body: "No credits are spent. Turn Replay off to run the agent live.", act: { label: `Load ${mode} replay`, run: () => void runRef.current() } }
+      : { tone: "warn", step: mode === "frozen" ? 1 : 2, title: "Replay is on, but no recorded run is set", body: "Pick a finished run from Run history to view it, or turn Replay off to run the agent.", act: { label: "Turn replay off", run: () => setReplay(false) } })
+    : (paused || stopped) && !busy
+    ? { tone: "warn", step: tab === "frozen" ? 1 : 2, title: `${tab === "frozen" ? "Frozen" : "Live"} run stopped at ${done} of ${qs.length} questions`, body: balNum <= 0 ? "Out of credits. Resume to pay with the test card, then the run picks up where it left off." : "Resume to answer the rest. Questions already answered are not run again.", act: { label: "Resume run", run: resumeCur } }
     : busy
-    ? { tone: "info", step: mode === "frozen" ? 1 : 2, title: `Running on the ${mode === "frozen" ? "frozen" : "live"} web`, body: `${done} of ${qs.length || "?"} questions answered. Click any question to watch its searches and pages.` }
+    ? { tone: "info", step: runM === "frozen" ? 1 : 2, title: `Running on the ${runM} web`, body: runM === tab ? `${done} of ${qs.length || "?"} questions answered. Click any question to watch its searches and pages.` : `You are looking at the ${tab} run. Switch to the ${runM} run to watch it.`, act: runM === tab ? undefined : { label: `Show ${runM} run`, run: () => pickMode(runM) } }
     : balNum <= 0 && cur
     ? { tone: "warn", step: fz ? 2 : 1, title: "No credits left", body: "Top up before the next run. Each search or page read costs 1 credit.", act: { label: "Top up", run: () => void topUp() } }
     : !fz && !lv
@@ -463,7 +501,7 @@ export default function Home() {
 
       <header className="bar">
         <div className="mark">Groundhog</div>
-        <span className="badge secondary" title="Question set">{SET_ID}</span>
+        <span className="tag plain" title="Question set">{SET_ID}</span>
         <span className="kv dim" title="Model">{cur?.run.model ?? MODEL}</span>
         <span className="spacer" />
         <div className="seg" role="tablist">
@@ -477,23 +515,21 @@ export default function Home() {
         </button>
         <button className="btn icon-only" onClick={() => setKeysOpen(true)} title="Keyboard shortcuts">?</button>
         <div className={`credits ${rate > 0 ? "burning" : ""} ${balNum <= 0 ? "zero" : balNum < 20 ? "low" : ""}`} title="Prepaid CREEM credits. 1 credit = 1 search or 1 page read.">
-          <Sparkline pts={burn} w={48} h={18} />
-          <span className="cr-n num">{Number.isFinite(balNum) ? <Num value={balNum} /> : balance}</span>
-          <span className="cr-u">credits</span>
+          <CreditMeter value={balNum} full={creditFull} />
           <button className="cr-add" onClick={topUp} disabled={!cur}>Top up</button>
         </div>
         <button className={`go ${busy ? "busy" : ""}`} onClick={() => void run()} disabled={busy} title="Run (r)">
-          {busy ? <><span className="dot running" />Running</> : <><svg className="icon" viewBox="0 0 24 24"><polygon points="6 3 20 12 6 21 6 3" /></svg>Run backtest</>}
+          {busy ? <><Glyph kind="running" />Running</> : <><svg className="icon" viewBox="0 0 24 24"><polygon points="6 3 20 12 6 21 6 3" /></svg>Run backtest</>}
         </button>
       </header>
 
       <main className="page">
-        {labels.length > 0 && <div className="flags">{labels.map(([t, k]) => <span key={t} className={`badge ${k}`}>{t}</span>)}</div>}
-        {error && <div className="err" onClick={() => setError(null)}>{error}</div>}
+        {labels.length > 0 && <div className="flags">{labels.map(([t, k]) => <span key={t} className={`tag ${k}`}><Glyph kind={(k === "bad" ? "leak" : k === "warn" ? "warn" : "info") as GlyphKind} />{t}</span>)}</div>}
+        {error && <div className="err" onClick={() => setError(null)} title="Click to dismiss">{error}</div>}
         <div className={`next ${next.tone}`}>
           <ol className="steps">
             {["Frozen run", "Live run", "Compare"].map((t, i) => (
-              <li key={t} className={`${(i === 0 && fz) || (i === 1 && lv) || (i === 2 && fz && lv) ? "done" : ""} ${i + 1 === next.step ? "on" : ""}`}><span>{i + 1}</span>{t}</li>
+              <li key={t} className={`${(i === 0 && fz) || (i === 1 && lv) || (i === 2 && fz && lv) ? "done" : ""} ${i + 1 === next.step ? "on" : ""}`}><span className="st-n">0{i + 1}</span>{t}</li>
             ))}
           </ol>
           <div className="next-t"><b>{next.title}</b><span>{next.body}</span></div>
@@ -504,8 +540,8 @@ export default function Home() {
           <div className="card run-card">
             <div className="run-h">
               <p className="card-t">{tab === "frozen" ? "Frozen run" : "Live run"} {cur && <span className="num dim">{cur.run.id}</span>}</p>
-              <span className={`badge ${paused ? "warn" : runStatus === "running" ? "accent" : runStatus === "done" ? "good" : "secondary"}`}>
-                <span className={`dot ${paused ? "paused_payment" : runStatus === "running" ? "running" : runStatus === "done" ? "done" : "queued"}`} />
+              <span className={`stat ${paused ? "warn" : runStatus === "running" ? "accent" : runStatus === "done" ? "good" : "dim"}`}>
+                <Glyph kind={paused ? "paused_payment" : runStatus === "running" ? "running" : runStatus === "done" ? "done" : "queued"} />
                 {paused ? "Paused for payment" : runStatus === "running" ? "Running" : runStatus === "done" ? "Finished" : "No run yet"}
               </span>
             </div>
@@ -548,36 +584,34 @@ export default function Home() {
           </aside>
         </div>
 
-        <div className="grid2">
+        <div className="cols">
+          <div className="col">
+          <div className="card" id="compare">
+            <div className="card-h"><p className="card-t">Frozen against live</p><p className="card-d">Same questions, same agent. Where the live web moved the forecast.</p></div>
+            <div className="card-c"><Compare frozen={gate(views.frozen)} live={gate(views.live)} focus={selId} onPick={(id) => { setFocusQ(id); document.querySelector(`tr[data-q="${id}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" }); }} /></div>
+          </div>
           <div className="card stage">
             <div className="card-h"><p className="card-t">Run trace</p><p className="card-d">One lane per question. Ticks are searches.</p></div>
             <div className="card-c"><Timeline qs={qs} spans={spans[tab]} start={started[tab]} now={ended[tab] ?? now} marks={marks} /></div>
           </div>
+          </div>
+          <div className="col">
           <div className="card">
             <div className="card-h"><p className="card-t">Score</p><p className="card-d">Brier score, lower is better. 0.25 is a coin flip.</p></div>
-            <div className="card-c"><ScorePanel frozen={views.frozen} live={views.live} /></div>
-          </div>
-        </div>
-
-        <div className="grid2" id="compare">
-          <div className="card">
-            <div className="card-h"><p className="card-t">Frozen against live</p><p className="card-d">Same questions, same agent. Where the live web moved the forecast.</p></div>
-            <div className="card-c"><Compare frozen={gate(views.frozen)} live={gate(views.live)} focus={selId} onPick={(id) => { setFocusQ(id); document.querySelector(`tr[data-q="${id}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" }); }} /></div>
+            <div className="card-c">{views.frozen || views.live ? <ScorePanel frozen={views.frozen} live={views.live} /> : <div className="empty">Scores appear when a run finishes.</div>}</div>
           </div>
           <div className="card">
             <div className="card-h"><p className="card-t">Forecasts against the market</p><p className="card-d">{tab === "frozen" ? "Frozen" : "Live"} run, probability of YES.</p></div>
-            <div className="card-c">{qs.length ? <ForecastChart qs={qs} /> : <div className="empty">Forecasts appear as each question is answered.</div>}</div>
+            <div className="card-c">{qs.length ? <ForecastChart qs={qs} other={qsOther} mode={tab} /> : <div className="empty">Forecasts appear as each question is answered.</div>}</div>
           </div>
-        </div>
-
-        <div className="grid2 even">
           <div className="card">
             <div className="card-h"><p className="card-t">Credits</p><p className="card-d">Prepaid CREEM credits. 1 credit per search or page read.</p></div>
-            <div className="card-c"><BurnChart pts={burn} marks={marks} /><CreditLedger rows={rows} /></div>
+            <div className="card-c"><CreditMeter value={balNum} full={creditFull} size="lg" /><CreditLedger rows={rows} /></div>
           </div>
           <div className="card">
             <div className="card-h"><p className="card-t">Run history</p><p className="card-d">Runs started or loaded in this browser. Click one to load it.</p></div>
             <div className="card-c"><RunHistory list={history} current={[views.frozen?.run.id, views.live?.run.id].filter((x): x is string => !!x)} onLoad={(e) => void loadRun(e)} onClear={() => setHistory([])} /></div>
+          </div>
           </div>
         </div>
       </main>

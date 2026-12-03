@@ -80,9 +80,11 @@ export interface MoneyStore {
    * Rows in state reserved or debited for runs of this account.
    * Skips rows of questions still in flight: status running with claimed_at inside the lease.
    */
-  listOpenToolCalls(accountId: string): Promise<ToolCall[]>;
+  listOpenToolCalls(accountId: string): Promise<OpenToolCall[]>;
   /** Rows in state reserved or debited of one question, in flight or not. */
-  listOpenToolCallsOfQuestion(runId: string, questionId: string): Promise<ToolCall[]>;
+  listOpenToolCallsOfQuestion(runId: string, questionId: string): Promise<OpenToolCall[]>;
+  /** True when a row in state reversed holds this CREEM transaction id. */
+  isReversedTransaction(transactionId: string): Promise<boolean>;
   /** Never changes a question in status running: the runner that holds the lease sets its own status. */
   setQuestionStatus(runId: string, questionId: string, status: RunQuestionStatus): Promise<void>;
   isEventProcessed(eventId: string): Promise<boolean>;
@@ -112,6 +114,9 @@ export function isFreshByoCall(id: string, questionId: string, createdAtMs: numb
   const byo = questionId === BYO_QUESTION_ID || id.includes(BYO_KEY_MARK);
   return byo && nowMs - createdAtMs < LEASE_MS;
 }
+
+/** An open row with its lease token, so that recovery changes the row only while it holds the same token. */
+export type OpenToolCall = ToolCall & { claim_token: string | null };
 
 const TOOL_CALL_COLS ="id, run_id, question_id, kind, credits, keenable_cost_usd::text AS keenable_cost_usd, state, result";
 
@@ -189,8 +194,8 @@ export const pgStore: MoneyStore = {
     });
   },
   async listOpenToolCalls(accountId) {
-    const r = await query<ToolCall>(
-      `SELECT t.id, t.run_id, t.question_id, t.kind, t.credits, t.keenable_cost_usd::text AS keenable_cost_usd, t.state, t.result
+    const r = await query<OpenToolCall>(
+      `SELECT t.id, t.run_id, t.question_id, t.kind, t.credits, t.keenable_cost_usd::text AS keenable_cost_usd, t.state, t.result, t.claim_token
        FROM tool_calls t JOIN runs r ON r.id = t.run_id
        LEFT JOIN run_questions q ON q.run_id = t.run_id AND q.question_id = t.question_id
        WHERE r.account_id = $1 AND t.state IN ('reserved', 'debited')
@@ -201,14 +206,18 @@ export const pgStore: MoneyStore = {
     return r.rows;
   },
   async listOpenToolCallsOfQuestion(runId, questionId) {
-    const r = await query<ToolCall>(
-      `SELECT ${TOOL_CALL_COLS} FROM tool_calls WHERE run_id = $1 AND question_id = $2 AND state IN ('reserved', 'debited')`,
+    const r = await query<OpenToolCall>(
+      `SELECT ${TOOL_CALL_COLS}, claim_token FROM tool_calls WHERE run_id = $1 AND question_id = $2 AND state IN ('reserved', 'debited')`,
       [runId, questionId],
     );
     return r.rows;
   },
+  async isReversedTransaction(transactionId) {
+    const r = await query("SELECT 1 FROM tool_calls WHERE state = 'reversed' AND result->>'creem_transaction_id' = $1 LIMIT 1", [transactionId]);
+    return r.rowCount > 0;
+  },
   async setQuestionStatus(runId, qid, status) {
-    await query("UPDATE run_questions SET status = $3 WHERE run_id = $1 AND question_id = $2 AND status <> 'running'", [runId, qid, status]);
+    await query("UPDATE run_questions SET status = $3 WHERE run_id = $1 AND question_id = $2 AND status NOT IN ('running', 'done')", [runId, qid, status]);
   },
   async isEventProcessed(eventId) {
     const r = await query("SELECT 1 FROM webhook_events WHERE event_id = $1 AND processed_at IS NOT NULL", [eventId]);

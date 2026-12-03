@@ -58,3 +58,22 @@ Run 2026-12-03 01:42 UTC on https://groundhog-green.vercel.app/ (main 13f91db), 
 | 402 at zero | PASS: "402 payment_required on q010. balance=1 required=2" |
 
 First attempt (01:12 UTC, main 47ef3de) failed with 503 on q001, UI model claude-sonnet-4-5. Fix 13f91db: UI default model claude-haiku-5-5, UI retries 503, route logs the retry cause.
+
+## G11 CREEM idempotency (test API)
+
+Run 2026-12-03 from the container against test-api.creem.io only, on a fresh credit account `cca_2uCIf68oX46UhZ8RsiL3BL` (credit 10, key `g11_1796263686561:seed`, `req_d217466e86ca44b2861f`). Script: one Node file with fetch, key read from `~/.creem/sandbox.json`, never printed.
+
+| Step | Request | Status | Request id | Result |
+|---|---|---|---|---|
+| Debit 1, key K1 | POST /debit | 201 | `req_37c5a006feb04764a480` | `cct_4fvnxJayyupuIcf6AikiRb` |
+| Debit 1, same key K1 | POST /debit | 201 | `req_d353b19211234dca9aef` | same `cct_4fvnxJayyupuIcf6AikiRb` |
+| Balance | GET /balance | 200 | `req_c38d4cfe65904fc9a160` | `9`: charged once |
+| Debit 1, key K2 | POST /debit | 201 | `req_51deb5e4cbb54e199a6d` | `cct_3Qapvd3RTS10otKfDIdcUd` |
+| Reverse K2 | POST /reverse | 201 | `req_d48a6b82386346cf9d4f` | `cct_RSkXvunMrQTqJNHz0jUkx`, `reversal_of` the K2 debit, CREEM sets key `rev_<K2>` |
+| Balance | GET /balance | 200 | `req_fdedd76617e0472fa1ad` | `9` |
+| Debit 1, key K2 again (after reverse) | POST /debit | 201 | `req_2a6ae788a4ab428f8dbd` | same `cct_3Qapvd3RTS10otKfDIdcUd`, no new charge |
+| Balance | GET /balance | 200 | `req_fb79bbc09b1045cb91ad` | `9` |
+
+PASS. A debit with a used key returns the first transaction with 201 and does not charge again. This is also true after that transaction is reversed: the replay returns the reversed debit and the balance does not change. So a call that must be charged again after a reverse needs a new key (the `:r2` key of section 9). A 201 on a debit does not prove a charge: compare the returned id with ids already reversed.
+
+Second run, same day, account `cca_55O6utB4jsLqUyDFa1j9IR`: the debit replay after a reverse (`req_19f4eeccb0244d79befc`) returns a body equal to the first debit (`req_83a03bee8ba04a79861c`), with `reversal_of: null` and no field that marks it reversed. So the meter cannot see a reversed replay in the CREEM response. It leaves a `reversed` tombstone row for each reversed key and also checks the returned transaction id against its reversed rows (F4).

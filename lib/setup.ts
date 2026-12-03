@@ -74,7 +74,7 @@ export async function runSetup(): Promise<Record<string, unknown>> {
 
   const target = Number.parseInt(process.env.SEED_CREDITS ?? "30", 10);
   const bal = parseCredits(await creem.balance(credit));
-  if (bal < target) await creem.credit(credit, String(target - bal), "demo seed", `seed:${credit}:${bal}->${target}`);
+  if (bal < target) await creem.credit(credit, String(target - bal), "demo seed", `seed:${credit}:${bal}->${target}:${Date.now()}`);
   const now = parseCredits(await creem.balance(credit));
   await getPool().query(
     `INSERT INTO accounts (id, creem_customer_id, creem_credit_account_id, balance_cached, api_key_hash) VALUES ($1, $2, $3, $4, $5)

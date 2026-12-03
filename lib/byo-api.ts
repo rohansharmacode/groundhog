@@ -93,7 +93,10 @@ async function prepare(
   let questionId = BYO_QUESTION_ID;
   if (body.question_id !== undefined) {
     if (typeof body.question_id !== "string" || !ID_RE.test(body.question_id)) return bad("invalid_question_id");
-    if (!(await deps.runner.db.getRunQuestion(run.id, body.question_id))) return notFound();
+    const rq = await deps.runner.db.getRunQuestion(run.id, body.question_id);
+    if (!rq) return notFound();
+    // A done question has its forecast. Reject before the meter, so nothing is billed.
+    if (rq.status === "done") return Response.json({ error: "conflict", code: "question_done" }, { status: 409 });
     questionId = body.question_id;
   }
   const requestHash = hashRequest({ ...canonical, kind, question_id: questionId });

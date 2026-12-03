@@ -3,7 +3,7 @@
  * Credits are integers. Amounts sent to CREEM are strings. Money from Keenable is a decimal string.
  */
 import { CreemClient, CreemError, PACKS, createCheckout, parseCredits, type CreemLedger } from "./creem";
-import { pgStore, type MoneyStore } from "./db";
+import { pgStore, type MoneyStore, type OpenToolCall } from "./db";
 import type { CreditPack, Decimal, PaymentRequired, ToolCall, ToolCallKind } from "./types";
 
 export interface MeterDeps {
@@ -152,14 +152,27 @@ export async function meteredCall<T>(deps: MeterDeps, req: MeterRequest, call: B
     }
     return fail(503, "debit_failed");
   }
+  // Second guard. CREEM replays a used key with 201 and the first transaction, also when that transaction
+  // is reversed (GATES.md G11). A transaction that we reversed charged nothing: close this key, use the next.
+  if (await store.isReversedTransaction(transactionId)) {
+    await store.refundToolCall(key, req.accountId, "reserved", token);
+    await store.insertToolCall({ ...tombstone(req, key, transactionId), state: "reversed" });
+    return meteredCall(deps, req, call);
+  }
   if (!(await store.updateToolCall(key, "reserved", { state: "debited", result: { creem_transaction_id: transactionId } }, token))) {
-    // Lease lost: a recovery deleted the reserved row and added the credits back. Undo the debit in CREEM,
-    // unless a new lease holder already made a new row with this key (it owns the same CREEM transaction).
-    if (!(await store.getToolCall(key))) {
+    // Lease lost: a recovery deleted the reserved row and added the credits back. First claim the key with a
+    // tombstone row (0 credits, so a later sweep adds nothing back), then undo the debit in CREEM. The next
+    // attempt then sees the key reversed and uses key:rN, because CREEM would replay the reversed debit.
+    // When the insert fails, a new lease holder already made a row with this key. It owns the same CREEM
+    // transaction, so leave the debit in place.
+    if (await store.insertToolCall(tombstone(req, key, transactionId))) {
       try {
         await creem.reverse(creemAccount, transactionId, `rev:${key}`);
+        await store.updateToolCall(key, "debited", { state: "reversed" });
       } catch (e) {
-        if (!isAlreadyReversed(e)) console.error(`reverse after lost lease failed (${key})`);
+        if (isAlreadyReversed(e)) await store.updateToolCall(key, "debited", { state: "reversed" });
+        // Else the row stays debited with the transaction id. Step 8 reverses it.
+        else console.error(`reverse after lost lease failed (${key})`);
       }
     }
     return fail(409, "lease_lost", false);
@@ -189,6 +202,14 @@ export async function meteredCall<T>(deps: MeterDeps, req: MeterRequest, call: B
   return { ok: true, status: 200, result: out.result, credits_charged: req.credits, tool_call_id: key, replayed: false };
 }
 
+/** Row that holds a key whose debit is undone or being undone. 0 credits: the credits were already added back. */
+function tombstone(req: MeterRequest, key: string, transactionId: string): ToolCall {
+  return {
+    id: key, run_id: req.runId, question_id: req.questionId, kind: req.kind, credits: 0,
+    keenable_cost_usd: null, state: "debited", result: { creem_transaction_id: transactionId },
+  };
+}
+
 /**
  * True when CREEM refuses a reverse because the transaction is already reversed.
  * Step 8 treats that as success: the credits are back in CREEM.
@@ -204,10 +225,12 @@ export function isAlreadyReversed(e: unknown): boolean {
  * refundToolCall changes the row only when it is still in the state read here, and adds the credits back in
  * the same transaction. So recoverAccount and recoverQuestion on the same row add the credits back once.
  */
-async function recoverRow(deps: MeterDeps, accountId: string, creemAccount: string, row: ToolCall): Promise<void> {
+async function recoverRow(deps: MeterDeps, accountId: string, creemAccount: string, row: OpenToolCall): Promise<void> {
   const { store, creem } = deps;
+  // The token read with the row: a row that a new lease holder made again with the same key is not touched.
+  const token = row.claim_token;
   if (row.state === "reserved") {
-    await store.refundToolCall(row.id, accountId, "reserved");
+    await store.refundToolCall(row.id, accountId, "reserved", token);
   } else if (row.state === "debited") {
     const txId = (row.result as { creem_transaction_id?: string } | null)?.creem_transaction_id;
     if (txId) {
@@ -217,7 +240,8 @@ async function recoverRow(deps: MeterDeps, accountId: string, creemAccount: stri
         if (!isAlreadyReversed(e)) throw e;
       }
     }
-    await store.refundToolCall(row.id, accountId, "debited");
+    // The row stays as a reversed tombstone, so the next attempt uses key:rN.
+    await store.refundToolCall(row.id, accountId, "debited", token);
   }
 }
 
@@ -234,7 +258,14 @@ async function creemAccountOf(deps: MeterDeps, accountId: string): Promise<strin
 export async function recoverAccount(deps: MeterDeps, accountId: string): Promise<number> {
   const { store, creem } = deps;
   const creemAccount = await creemAccountOf(deps, accountId);
-  for (const row of await store.listOpenToolCalls(accountId)) await recoverRow(deps, accountId, creemAccount, row);
+  // One failed row must not stop recovery of the other rows. The row stays open for the next sweep.
+  for (const row of await store.listOpenToolCalls(accountId)) {
+    try {
+      await recoverRow(deps, accountId, creemAccount, row);
+    } catch (e) {
+      console.error(`recovery failed (${row.id}):`, e instanceof Error ? e.message : "error");
+    }
+  }
   const bal = parseCredits(await creem.balance(creemAccount));
   await store.setBalance(accountId, bal);
   return bal;

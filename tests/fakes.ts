@@ -99,17 +99,28 @@ export class FakeStore implements MoneyStore {
   }
   /** Questions in flight (running with a live lease). Their rows are skipped. */
   inFlight = new Set<string>();
+  private withToken(t: ToolCall) {
+    return { ...t, claim_token: this.tokens.get(t.id) ?? null };
+  }
   async listOpenToolCalls(accountId: string) {
     return [...this.toolCalls.values()].filter(
       (t) => this.runAccount.get(t.run_id) === accountId && (t.state === "reserved" || t.state === "debited") && !this.inFlight.has(`${t.run_id}:${t.question_id}`) &&
         !isFreshByoCall(t.id, t.question_id, this.createdAt.get(t.id) ?? 0, Date.now()),
-    );
+    ).map((t) => this.withToken(t));
   }
   async listOpenToolCallsOfQuestion(runId: string, questionId: string) {
-    return [...this.toolCalls.values()].filter((t) => t.run_id === runId && t.question_id === questionId && (t.state === "reserved" || t.state === "debited"));
+    return [...this.toolCalls.values()]
+      .filter((t) => t.run_id === runId && t.question_id === questionId && (t.state === "reserved" || t.state === "debited"))
+      .map((t) => this.withToken(t));
+  }
+  async isReversedTransaction(transactionId: string) {
+    return [...this.toolCalls.values()].some(
+      (t) => t.state === "reversed" && (t.result as { creem_transaction_id?: string } | null)?.creem_transaction_id === transactionId,
+    );
   }
   async setQuestionStatus(runId: string, qid: string, status: RunQuestionStatus) {
-    if (this.questionStatus.get(`${runId}:${qid}`) === "running") return;
+    const cur = this.questionStatus.get(`${runId}:${qid}`);
+    if (cur === "running" || cur === "done") return;
     this.questionStatus.set(`${runId}:${qid}`, status);
   }
   async isEventProcessed(id: string) {

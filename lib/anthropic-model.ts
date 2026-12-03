@@ -5,7 +5,8 @@ import type { RunnerModel } from "./runner";
 export const DEFAULT_RUNNER_MODEL = "claude-haiku-5-5";
 
 /** Real model port. The SDK reads ANTHROPIC_API_KEY from the environment. Never log the key. */
-export function anthropicModel(client: Anthropic = new Anthropic()): RunnerModel {
+/** One model call ends well inside the runner lease (LEASE_MS, 5 minutes): 60 s per try, one retry. */
+export function anthropicModel(client: Anthropic = new Anthropic({ timeout: 60_000, maxRetries: 1 })): RunnerModel {
   return {
     createMessage: (params) => client.messages.create(params),
   };

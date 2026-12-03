@@ -89,3 +89,9 @@ CREATE TABLE IF NOT EXISTS settings (
   key text PRIMARY KEY,
   value text NOT NULL
 );
+
+-- Lease fencing (sections 8 and 9). claim_token changes on every claim. A request writes only while it holds the token.
+ALTER TABLE run_questions ADD COLUMN IF NOT EXISTS claim_token text;
+ALTER TABLE tool_calls ADD COLUMN IF NOT EXISTS claim_token text;
+-- Age of a reserved row, for the balance refresh (lib/db.ts setBalance).
+ALTER TABLE tool_calls ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();

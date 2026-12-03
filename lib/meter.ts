@@ -21,6 +21,12 @@ export interface MeterRequest {
   kind: ToolCallKind;
   /** Integer credits, from creditsFor(). */
   credits: number;
+  /**
+   * The question lease of the runner (run_questions.claim_token). The row is inserted only while the lease
+   * holds, and every later change of the row needs the same token. So a request that lost its lease
+   * cannot settle or add back a row that a new lease holder recovered.
+   */
+  claimToken?: string | null;
 }
 
 export interface ErrorBody {
@@ -105,6 +111,7 @@ export async function meteredCall<T>(deps: MeterDeps, req: MeterRequest, call: B
   const account = await store.getAccount(req.accountId);
   if (!account?.creem_credit_account_id) return fail(503, "no_credit_account", false);
   const creemAccount = account.creem_credit_account_id;
+  const token = req.claimToken ?? null;
 
   // Step 2: reserve, one atomic statement.
   if (!(await store.reserveBalance(req.accountId, req.credits))) return paymentRequired(deps, req);
@@ -119,7 +126,7 @@ export async function meteredCall<T>(deps: MeterDeps, req: MeterRequest, call: B
     keenable_cost_usd: null,
     state: "reserved",
     result: null,
-  });
+  }, token);
   if (!inserted) {
     await store.addBalance(req.accountId, req.credits);
     const row = await store.getToolCall(key);
@@ -132,8 +139,8 @@ export async function meteredCall<T>(deps: MeterDeps, req: MeterRequest, call: B
     const tx = await creem.debit(creemAccount, String(req.credits), key, key);
     transactionId = tx.id;
   } catch (e) {
-    await store.addBalance(req.accountId, req.credits);
-    await store.deleteToolCall(key);
+    // False means a recovery already deleted the row and added the credits back.
+    await store.refundToolCall(key, req.accountId, "reserved", token);
     if (e instanceof CreemError && e.insufficientBalance) {
       try {
         const bal = parseCredits(await creem.balance(creemAccount));
@@ -145,7 +152,18 @@ export async function meteredCall<T>(deps: MeterDeps, req: MeterRequest, call: B
     }
     return fail(503, "debit_failed");
   }
-  await store.updateToolCall(key, { state: "debited", result: { creem_transaction_id: transactionId } });
+  if (!(await store.updateToolCall(key, "reserved", { state: "debited", result: { creem_transaction_id: transactionId } }, token))) {
+    // Lease lost: a recovery deleted the reserved row and added the credits back. Undo the debit in CREEM,
+    // unless a new lease holder already made a new row with this key (it owns the same CREEM transaction).
+    if (!(await store.getToolCall(key))) {
+      try {
+        await creem.reverse(creemAccount, transactionId, `rev:${key}`);
+      } catch (e) {
+        if (!isAlreadyReversed(e)) console.error(`reverse after lost lease failed (${key})`);
+      }
+    }
+    return fail(409, "lease_lost", false);
+  }
 
   // Step 5: call Keenable.
   let out: { result: T; cost_usd: Decimal | null };
@@ -158,13 +176,16 @@ export async function meteredCall<T>(deps: MeterDeps, req: MeterRequest, call: B
       // Row stays debited. Step 8 reverses it: at run start, or when the runner retries this question.
       if (!isAlreadyReversed(e)) return fail(502, "upstream_failed_reverse_pending");
     }
-    await store.addBalance(req.accountId, req.credits);
-    await store.updateToolCall(key, { state: "reversed" });
+    // False means a recovery already reversed the row and added the credits back.
+    await store.refundToolCall(key, req.accountId, "debited", token);
     return fail(502, "upstream_failed");
   }
 
   // Step 6: settle.
-  await store.updateToolCall(key, { state: "settled", result: out.result, keenable_cost_usd: out.cost_usd });
+  if (!(await store.updateToolCall(key, "debited", { state: "settled", result: out.result, keenable_cost_usd: out.cost_usd }, token))) {
+    // Lease lost: a recovery reversed this call. Do not return a result that nobody paid for.
+    return fail(409, "lease_lost", false);
+  }
   return { ok: true, status: 200, result: out.result, credits_charged: req.credits, tool_call_id: key, replayed: false };
 }
 
@@ -178,12 +199,15 @@ export function isAlreadyReversed(e: unknown): boolean {
   return e.status >= 400 && e.status < 500 && /already\s+(been\s+)?reversed/i.test(e.message);
 }
 
-/** Step 8 for one open row. Reserved: add back and delete. Debited: reverse in CREEM, add back, mark reversed. */
+/**
+ * Step 8 for one open row. Reserved: add back and delete. Debited: reverse in CREEM, add back, mark reversed.
+ * refundToolCall changes the row only when it is still in the state read here, and adds the credits back in
+ * the same transaction. So recoverAccount and recoverQuestion on the same row add the credits back once.
+ */
 async function recoverRow(deps: MeterDeps, accountId: string, creemAccount: string, row: ToolCall): Promise<void> {
   const { store, creem } = deps;
   if (row.state === "reserved") {
-    await store.addBalance(accountId, row.credits);
-    await store.deleteToolCall(row.id);
+    await store.refundToolCall(row.id, accountId, "reserved");
   } else if (row.state === "debited") {
     const txId = (row.result as { creem_transaction_id?: string } | null)?.creem_transaction_id;
     if (txId) {
@@ -193,8 +217,7 @@ async function recoverRow(deps: MeterDeps, accountId: string, creemAccount: stri
         if (!isAlreadyReversed(e)) throw e;
       }
     }
-    await store.addBalance(accountId, row.credits);
-    await store.updateToolCall(row.id, { state: "reversed" });
+    await store.refundToolCall(row.id, accountId, "debited");
   }
 }
 

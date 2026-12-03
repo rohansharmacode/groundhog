@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { CreemError, type CreemLedger, type CreemTransaction } from "../lib/creem";
-import type { MoneyStore } from "../lib/db";
+import { DEBIT_TIMEOUT_MS, type MoneyStore } from "../lib/db";
 import type { AccountRow, RunQuestionStatus, ToolCall } from "../lib/types";
 
 export function fixture<T = unknown>(name: string): T {
@@ -39,9 +39,16 @@ export class FakeStore implements MoneyStore {
     await tick();
     this.accounts.get(id)!.balance_cached += n;
   }
+  /** Insert time of rows made by insertToolCall. A row set directly in a test counts as old. */
+  createdAt = new Map<string, number>();
+  /** Token of the row (tool_calls.claim_token). */
+  tokens = new Map<string, string | null>();
+  /** The lease check of insertToolCall: does run_questions hold this token? Default: yes. */
+  leaseHolds: (runId: string, questionId: string, token: string) => boolean = () => true;
   async setBalance(id: string, n: number) {
+    const old = (t: ToolCall) => Date.now() - (this.createdAt.get(t.id) ?? 0) > DEBIT_TIMEOUT_MS;
     const reserved = [...this.toolCalls.values()]
-      .filter((t) => this.runAccount.get(t.run_id) === id && t.state === "reserved")
+      .filter((t) => this.runAccount.get(t.run_id) === id && t.state === "reserved" && old(t))
       .reduce((a, t) => a + t.credits, 0);
     this.accounts.get(id)!.balance_cached = Math.max(0, n - reserved);
   }
@@ -50,20 +57,45 @@ export class FakeStore implements MoneyStore {
     const t = this.toolCalls.get(id);
     return t ? { ...t } : null;
   }
-  async insertToolCall(row: ToolCall) {
+  async insertToolCall(row: ToolCall, token?: string | null) {
     await tick();
     if (this.toolCalls.has(row.id)) return false;
+    if (token && !this.leaseHolds(row.run_id, row.question_id, token)) return false;
     this.toolCalls.set(row.id, { ...row });
+    this.createdAt.set(row.id, Date.now());
+    this.tokens.set(row.id, token ?? null);
     return true;
   }
-  async updateToolCall(id: string, p: { state: ToolCall["state"]; result?: unknown; keenable_cost_usd?: string | null }) {
-    const t = this.toolCalls.get(id)!;
+  /** Same effect as UPDATE ... WHERE id AND state = from AND claim_token: check and write with no await between. */
+  private owns(id: string, from: ToolCall["state"], token: string | null | undefined): ToolCall | null {
+    const t = this.toolCalls.get(id);
+    if (!t || t.state !== from) return null;
+    if (token !== undefined && (this.tokens.get(id) ?? null) !== token) return null;
+    return t;
+  }
+  async updateToolCall(
+    id: string,
+    from: ToolCall["state"],
+    p: { state: ToolCall["state"]; result?: unknown; keenable_cost_usd?: string | null },
+    token?: string | null,
+  ) {
+    await tick();
+    const t = this.owns(id, from, token);
+    if (!t) return false;
     t.state = p.state;
     if (p.result !== undefined) t.result = p.result;
     if (p.keenable_cost_usd !== undefined) t.keenable_cost_usd = p.keenable_cost_usd;
+    return true;
   }
-  async deleteToolCall(id: string) {
-    this.toolCalls.delete(id);
+  /** One transaction in SQL: the row change and the add back happen with no await between. */
+  async refundToolCall(id: string, accountId: string, from: "reserved" | "debited", token?: string | null) {
+    await tick();
+    const t = this.owns(id, from, token);
+    if (!t) return false;
+    if (from === "reserved") this.toolCalls.delete(id);
+    else t.state = "reversed";
+    this.accounts.get(accountId)!.balance_cached += t.credits;
+    return true;
   }
   /** Questions in flight (running with a live lease). Their rows are skipped. */
   inFlight = new Set<string>();
@@ -76,6 +108,7 @@ export class FakeStore implements MoneyStore {
     return [...this.toolCalls.values()].filter((t) => t.run_id === runId && t.question_id === questionId && (t.state === "reserved" || t.state === "debited"));
   }
   async setQuestionStatus(runId: string, qid: string, status: RunQuestionStatus) {
+    if (this.questionStatus.get(`${runId}:${qid}`) === "running") return;
     this.questionStatus.set(`${runId}:${qid}`, status);
   }
   async isEventProcessed(id: string) {

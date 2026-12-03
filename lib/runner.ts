@@ -27,7 +27,7 @@ export interface TokenUsage {
 }
 
 /** run_questions row as the runner sees it. usage is an extra column (db/schema.sql). */
-export type RunnerRunQuestion = RunQuestion & { usage?: TokenUsage | null };
+export type RunnerRunQuestion = RunQuestion & { usage?: TokenUsage | null; claim_token?: string | null };
 
 /** A question row in 'running' with no save for this long is stale. Every save renews the lease. */
 export const LEASE_MS = 5 * 60 * 1000;
@@ -40,12 +40,19 @@ export interface RunnerDb {
   /**
    * Atomic: set status to 'running' and claimed_at to now only if the status is 'queued',
    * 'paused_payment' or 'error', or it is 'running' with claimed_at older than leaseMs (a crashed request).
-   * Returns the row after the change, or null when no row changed.
+   * Every claim sets a new claim_token. Returns the row after the change, or null when no row changed.
    */
   claimRunQuestion(runId: string, questionId: string, leaseMs: number): Promise<RunnerRunQuestion | null>;
-  /** Write status, transcript, pending_tool_use and usage. Status 'running' renews claimed_at. */
-  saveRunQuestion(row: RunnerRunQuestion): Promise<void>;
-  saveForecast(forecast: Forecast): Promise<void>;
+  /**
+   * Write status, transcript, pending_tool_use and usage, only while the row holds claimToken.
+   * Status 'running' renews claimed_at. False when no row changed: another request holds the lease.
+   */
+  saveRunQuestion(row: RunnerRunQuestion, claimToken: string): Promise<boolean>;
+  /**
+   * One transaction: set the row to done and write the forecast, only while the row holds claimToken.
+   * False when no row changed: nothing is written.
+   */
+  finishRunQuestion(row: RunnerRunQuestion, forecast: Forecast, claimToken: string): Promise<boolean>;
   getForecast(runId: string, questionId: string): Promise<Forecast | null>;
   /** Section 12 leak audit rows of one settled tool call. */
   saveServedDocuments(rows: ServedDocument[]): Promise<void>;
@@ -121,6 +128,14 @@ export interface RunnerDeps {
 }
 
 // ---------------------------------------------------------------- outcome
+
+/** A fenced save changed no row: a newer request holds the question lease. Stop without a write. */
+class LeaseLostError extends Error {
+  constructor() {
+    super("lease lost");
+    this.name = "LeaseLostError";
+  }
+}
 
 export type RunOutcome =
   | { kind: "forecast"; forecast: Forecast }
@@ -317,6 +332,7 @@ async function runTool(
   deps: RunnerDeps,
   run: Run,
   questionId: string,
+  claimToken: string,
   tu: Anthropic.ToolUseBlock,
   used: { searches: number; pages: number },
 ): Promise<ToolStep> {
@@ -363,7 +379,7 @@ async function runTool(
   }
 
   const out = await deps.meter.call(
-    { accountId: run.account_id, runId: run.id, questionId, toolUseId: tu.id, kind, credits },
+    { accountId: run.account_id, runId: run.id, questionId, toolUseId: tu.id, kind, credits, claimToken },
     async () => {
       const r = await call();
       served = r.served;
@@ -408,6 +424,8 @@ export async function executeQuestion(deps: RunnerDeps, runId: string, questionI
   }
   const row = await db.claimRunQuestion(runId, questionId, LEASE_MS);
   if (!row) return { kind: "busy" };
+  const token = row.claim_token;
+  if (!token) return { kind: "error", message: "claim returned no claim_token" };
 
   const messages: Msg[] = row.transcript.length
     ? (structuredClone(row.transcript) as Msg[])
@@ -417,8 +435,14 @@ export async function executeQuestion(deps: RunnerDeps, runId: string, questionI
   const usage: TokenUsage = { input_tokens: row.usage?.input_tokens ?? 0, output_tokens: row.usage?.output_tokens ?? 0 };
   const opts = modelOptions(run.model);
 
-  const save = (status: RunQuestion["status"], p: PendingToolUse | null) =>
-    db.saveRunQuestion({ run_id: runId, question_id: questionId, status, transcript: messages, pending_tool_use: p, usage });
+  /** Fenced on the claim token. Throws LeaseLostError when a newer request holds the lease. */
+  const save = async (status: RunQuestion["status"], p: PendingToolUse | null) => {
+    const ok = await db.saveRunQuestion(
+      { run_id: runId, question_id: questionId, status, transcript: messages, pending_tool_use: p, usage },
+      token,
+    );
+    if (!ok) throw new LeaseLostError();
+  };
 
   try {
     // Section 9 step 8 for this question: rows left by a crash or by a failed reverse.
@@ -431,14 +455,16 @@ export async function executeQuestion(deps: RunnerDeps, runId: string, questionI
       if (last.role === "assistant" && toolUses(last).length > 0) {
         const uses = toolUses(last);
         const submit = uses.find((u) => u.name === "submit_forecast");
-        if (submit) return await finish(deps, run, questionId, messages, submit, usage);
+        if (submit) return await finish(deps, run, questionId, token, messages, submit, usage);
 
         const startIdx = pending ? uses.findIndex((u) => u.id === pending!.tool_use.id) : 0;
         const results: Anthropic.ToolResultBlockParam[] = pending && startIdx >= 0 ? [...pending.prior_results] : [];
         for (let i = Math.max(0, startIdx); i < uses.length; i++) {
           pending = { tool_use: uses[i], prior_results: [...results] };
           const used = budgetUsed(messages, results);
-          const step = await runTool(deps, run, questionId, uses[i], used);
+          // Renew the lease and check that this request still holds it before a billable call.
+          await save("running", pending);
+          const step = await runTool(deps, run, questionId, token, uses[i], used);
           if (step.kind === "payment_required") {
             await save("paused_payment", pending);
             return { kind: "payment_required", body: step.body };
@@ -481,18 +507,27 @@ export async function executeQuestion(deps: RunnerDeps, runId: string, questionI
       if (force && !opts.forcedToolChoice) appendForceText(messages);
 
       const resp = await deps.model.createMessage(params);
-      if (deps.recordModel) await deps.recordModel(runId, params, resp);
       messages.push({ role: "assistant", content: resp.content as unknown as Anthropic.ContentBlockParam[] });
       usage.input_tokens += resp.usage?.input_tokens ?? 0;
       usage.output_tokens += resp.usage?.output_tokens ?? 0;
+      // Save the transcript first: a failed replay write must not lose a paid model turn.
       await save("running", null);
+      if (deps.recordModel) {
+        try {
+          await deps.recordModel(runId, params, resp);
+        } catch {
+          console.error(`replay write failed (${runId}:${questionId})`);
+        }
+      }
     }
   } catch (e) {
+    if (e instanceof LeaseLostError) return { kind: "busy" };
     // Model or transient failure: back to queued with the call in flight, so that a retry resumes here.
     const message = e instanceof Error ? e.message : "runner failed";
     try {
       await save("queued", pending);
-    } catch {
+    } catch (e2) {
+      if (e2 instanceof LeaseLostError) return { kind: "busy" };
       // The lease expires and a later execute reclaims the row.
     }
     return { kind: "retry", message };
@@ -522,6 +557,7 @@ async function finish(
   deps: RunnerDeps,
   run: Run,
   questionId: string,
+  claimToken: string,
   messages: Msg[],
   submit: Anthropic.ToolUseBlock,
   usage: TokenUsage,
@@ -536,7 +572,7 @@ async function finish(
     rationale: typeof input.rationale === "string" ? input.rationale : "",
     model_cost_usd: modelCostUsd(run.model, usage.input_tokens, usage.output_tokens),
   };
-  await deps.db.saveForecast(forecast);
-  await deps.db.saveRunQuestion({ run_id: run.id, question_id: questionId, status: "done", transcript: messages, pending_tool_use: null, usage });
+  const row: RunnerRunQuestion = { run_id: run.id, question_id: questionId, status: "done", transcript: messages, pending_tool_use: null, usage };
+  if (!(await deps.db.finishRunQuestion(row, forecast, claimToken))) return { kind: "busy" };
   return { kind: "forecast", forecast };
 }

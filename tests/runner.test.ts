@@ -14,6 +14,7 @@ import {
   type RunnerRunQuestion,
 } from "../lib/runner";
 import type { Forecast, Question, Run, ServedDocument, ToolCall } from "../lib/types";
+import { DEBIT_TIMEOUT_MS } from "../lib/db";
 import { FakeCreem, FakeStore } from "./fakes";
 
 // ---------------------------------------------------------------- mocks
@@ -78,18 +79,26 @@ class FakeDb {
   async getRun(id: string) { return id === this.run.id ? this.run : null; }
   async getQuestion(setId: string, id: string) { return setId === Q.set_id && id === Q.id ? Q : null; }
   async getRunQuestion() { return structuredClone(this.rq); }
+  private seq = 0;
   async claimRunQuestion(_r: string, _q: string, leaseMs: number) {
     const s = this.rq.status;
     const stale = s === "running" && (this.rq.claimed_at === null || this.rq.claimed_at < this.now() - leaseMs);
     if (s !== "queued" && s !== "paused_payment" && s !== "error" && !stale) return null;
     this.rq.status = "running";
     this.rq.claimed_at = this.now();
+    this.rq.claim_token = `ct_${++this.seq}`;
     return structuredClone(this.rq);
   }
-  async saveRunQuestion(row: RunnerRunQuestion) {
-    this.rq = { ...structuredClone(row), claimed_at: row.status === "running" ? this.now() : null };
+  async saveRunQuestion(row: RunnerRunQuestion, token: string) {
+    if (this.rq.claim_token !== token) return false;
+    this.rq = { ...structuredClone(row), claim_token: token, claimed_at: row.status === "running" ? this.now() : null };
+    return true;
   }
-  async saveForecast(f: Forecast) { this.forecast = f; }
+  async finishRunQuestion(row: RunnerRunQuestion, f: Forecast, token: string) {
+    if (!(await this.saveRunQuestion(row, token))) return false;
+    this.forecast = f;
+    return true;
+  }
   async getForecast() { return this.forecast; }
   async saveServedDocuments(rows: ServedDocument[]) { this.served.push(...rows); }
 }
@@ -98,7 +107,10 @@ class FakeKeenable {
   searches: string[] = [];
   fetches: string[][] = [];
   failNext = false;
+  /** When set, the next search waits for this promise first. It throws when the promise rejects. */
+  gate: Promise<void> | null = null;
   async search(i: { query: string; runId: string; questionId: string }) {
+    if (this.gate) { const g = this.gate; this.gate = null; await g; }
     if (this.failNext) { this.failNext = false; throw new Error("keenable down"); }
     this.searches.push(i.query);
     const url = `https://news.test/${this.searches.length}`;
@@ -135,6 +147,7 @@ function setup(balance: number, script: (n: number) => Turn) {
   const meter = new TestMeter(balance);
   const keenable = new FakeKeenable();
   const model = new ScriptedModel(script);
+  meter.store.leaseHolds = (_r, _q, token) => db.rq.claim_token === token;
   const deps = { db, meter, keenable, model } as unknown as RunnerDeps;
   return { db, meter, keenable, model, deps };
 }
@@ -417,6 +430,19 @@ describe("money path review fixes", () => {
     expect(m.balance).toBe(3);
   });
 
+  it("the refresh does not subtract a reserved row younger than the debit timeout", async () => {
+    const m = new TestMeter(5);
+    await m.store.reserveBalance(RUN.account_id, 2);
+    await m.store.insertToolCall({
+      id: key("tu_1"), run_id: RUN.id, question_id: Q.id, kind: "fetch", credits: 2, keenable_cost_usd: null, state: "reserved", result: null,
+    });
+    await m.store.setBalance(RUN.account_id, 5);
+    expect(m.balance).toBe(5);
+    m.store.createdAt.set(key("tu_1"), Date.now() - DEBIT_TIMEOUT_MS - 1);
+    await m.store.setBalance(RUN.account_id, 5);
+    expect(m.balance).toBe(3);
+  });
+
   it("treats an already reversed transaction as reversed in step 8", async () => {
     const m = new TestMeter(3);
     await m.store.reserveBalance(RUN.account_id, 1);
@@ -466,5 +492,88 @@ describe("GET /v1/runs/{id} view", () => {
     const data: RunData = { questions: [{ question_id: "q_1", status: "queued", transcript: [] }], forecasts: [], served: [], credits_spent: 0, keenable_cost_usd: "0.000000" };
     expect(buildRunView(RUN, [Q], data).degraded).toBe(false);
     expect(buildRunView(RUN, [Q], { ...data, degraded: true }).degraded).toBe(true);
+  });
+});
+
+describe("lease fencing and recovery races", () => {
+  /** Request A holds the lease and waits inside its Keenable search. The lease expires, request B takes over. */
+  async function race(aKeenable: "ok" | "fail") {
+    const env = setup(5, (n) => (n === 1 ? search("tu_1") : submit("tu_f")));
+    const { db, meter, keenable, deps } = env;
+    let release!: () => void;
+    let reject!: (e: Error) => void;
+    keenable.gate = new Promise<void>((res, rej) => { release = res; reject = rej; });
+    const a = executeQuestion(deps, RUN.id, Q.id);
+    while (meter.rows.get(key("tu_1"))?.state !== "debited") await new Promise((r) => setTimeout(r, 0));
+    db.rq.claimed_at = Date.now() - LEASE_MS - 1;
+
+    const b = await executeQuestion(deps, RUN.id, Q.id);
+    expect(b.kind).toBe("forecast");
+    const doneTranscript = structuredClone(db.rq.transcript);
+
+    if (aKeenable === "ok") release();
+    else reject(new Error("keenable down"));
+    const outA = await a;
+    expect(outA.kind).toBe("busy");
+    return { ...env, doneTranscript };
+  }
+
+  for (const mode of ["ok", "fail"] as const) {
+    it(`two requests on one question with an expired lease: no double credit, no lost transcript (A Keenable ${mode})`, async () => {
+      const { db, meter, doneTranscript } = await race(mode);
+      // A's call was reversed by B once. B paid for its own call with the :r2 key.
+      expect(meter.rows.get(key("tu_1"))!.state).toBe("reversed");
+      expect(meter.rows.get(`${key("tu_1")}:r2`)!.state).toBe("settled");
+      expect(meter.balance).toBe(4);
+      expect(creemBalance(meter)).toBe(4);
+      // A wrote nothing after B finished.
+      expect(db.rq.status).toBe("done");
+      expect(db.rq.transcript).toEqual(doneTranscript);
+      expect(db.rq.pending_tool_use).toBeNull();
+      expect(db.forecast?.probability).toBe(0.7);
+    });
+  }
+
+  it("a stale request cannot insert a tool call after another request claimed the question", async () => {
+    const { db, meter } = setup(3, () => submit("tu_f"));
+    db.rq.claim_token = "ct_new";
+    const out = await meter.call(
+      { accountId: RUN.account_id, runId: RUN.id, questionId: Q.id, toolUseId: "tu_1", kind: "search", credits: 1, claimToken: "ct_old" },
+      async () => ({ result: { results: [] }, cost_usd: null }),
+    );
+    expect(out.ok).toBe(false);
+    expect(meter.rows.size).toBe(0);
+    expect(meter.debits).toEqual([]);
+    expect(meter.balance).toBe(3);
+  });
+
+  it("recoverAccount and recoverQuestion on the same rows add the credits back once", async () => {
+    const m = new TestMeter(5);
+    await m.store.reserveBalance(RUN.account_id, 3);
+    m.store.toolCalls.set(key("tu_r"), {
+      id: key("tu_r"), run_id: RUN.id, question_id: Q.id, kind: "fetch", credits: 2, keenable_cost_usd: null, state: "reserved", result: null,
+    });
+    const t = await m.creem.debit(CREEM_ACC, "1", key("tu_d"), key("tu_d"));
+    m.store.toolCalls.set(key("tu_d"), {
+      id: key("tu_d"), run_id: RUN.id, question_id: Q.id, kind: "search", credits: 1, keenable_cost_usd: null, state: "debited", result: { creem_transaction_id: t.id },
+    });
+    await Promise.all([
+      recoverQuestion(m.mdeps, RUN.account_id, RUN.id, Q.id),
+      recoverQuestion(m.mdeps, RUN.account_id, RUN.id, Q.id),
+    ]);
+    expect(m.balance).toBe(5);
+    expect(m.rows.has(key("tu_r"))).toBe(false);
+    expect(m.rows.get(key("tu_d"))!.state).toBe("reversed");
+
+    // Same race with the run start path. The refresh at its end must agree with the local add backs.
+    await m.store.reserveBalance(RUN.account_id, 1);
+    const t2 = await m.creem.debit(CREEM_ACC, "1", key("tu_e"), key("tu_e"));
+    m.store.toolCalls.set(key("tu_e"), {
+      id: key("tu_e"), run_id: RUN.id, question_id: Q.id, kind: "search", credits: 1, keenable_cost_usd: null, state: "debited", result: { creem_transaction_id: t2.id },
+    });
+    await Promise.all([recoverQuestion(m.mdeps, RUN.account_id, RUN.id, Q.id), recoverAccount(m.mdeps, RUN.account_id)]);
+    expect(m.rows.get(key("tu_e"))!.state).toBe("reversed");
+    expect(creemBalance(m)).toBe(5);
+    expect(m.balance).toBe(5);
   });
 });

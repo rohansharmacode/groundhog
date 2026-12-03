@@ -2,6 +2,7 @@
  * Postgres adapters for the runner (sections 7, 8 and 10): RunnerDb, the replay store and the run queries of the API.
  * Questions come from data/questions/{set_id}.jsonl, not from the database.
  */
+import { randomUUID } from "node:crypto";
 import { query, tx } from "./db";
 import { loadQuestionSet } from "./questions";
 import type { ReplayStore } from "./replay";
@@ -9,7 +10,7 @@ import type { RunnerDb, RunnerRunQuestion } from "./runner";
 import type { Forecast, Question, ReplayStoreRow, Run, ServedDocument } from "./types";
 
 const RUN_COLS = `id, account_id, set_id, to_char(as_of AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS as_of, mode, model, status, contaminated`;
-const RQ_COLS = "run_id, question_id, status, transcript, pending_tool_use, usage";
+const RQ_COLS = "run_id, question_id, status, transcript, pending_tool_use, usage, claim_token";
 const FORECAST_COLS = "run_id, question_id, probability, rationale, model_cost_usd::text AS model_cost_usd";
 
 const sets = new Map<string, Promise<Question[]>>();
@@ -30,6 +31,18 @@ export async function getRunRow(runId: string): Promise<Run | null> {
   return r.rows[0] ?? null;
 }
 
+function rqParams(row: RunnerRunQuestion, token: string): unknown[] {
+  return [
+    row.run_id,
+    row.question_id,
+    row.status,
+    JSON.stringify(row.transcript),
+    row.pending_tool_use === null ? null : JSON.stringify(row.pending_tool_use),
+    JSON.stringify(row.usage ?? { input_tokens: 0, output_tokens: 0 }),
+    token,
+  ];
+}
+
 export const pgRunnerDb: RunnerDb = {
   getRun: getRunRow,
   async getQuestion(setId, questionId) {
@@ -41,36 +54,39 @@ export const pgRunnerDb: RunnerDb = {
   },
   async claimRunQuestion(runId, questionId, leaseMs) {
     const r = await query<RunnerRunQuestion>(
-      `UPDATE run_questions SET status = 'running', claimed_at = now()
+      `UPDATE run_questions SET status = 'running', claimed_at = now(), claim_token = $4
        WHERE run_id = $1 AND question_id = $2
          AND (status IN ('queued', 'paused_payment', 'error')
               OR (status = 'running' AND (claimed_at IS NULL OR claimed_at < now() - $3::int * interval '1 millisecond')))
        RETURNING ${RQ_COLS}`,
-      [runId, questionId, leaseMs],
+      [runId, questionId, leaseMs, randomUUID()],
     );
     return r.rows[0] ?? null;
   },
-  async saveRunQuestion(row) {
-    await query(
+  async saveRunQuestion(row, token) {
+    const r = await query(
       `UPDATE run_questions SET status = $3, transcript = $4, pending_tool_use = $5, usage = $6,
          claimed_at = CASE WHEN $3 = 'running' THEN now() ELSE NULL END
-       WHERE run_id = $1 AND question_id = $2`,
-      [
-        row.run_id,
-        row.question_id,
-        row.status,
-        JSON.stringify(row.transcript),
-        row.pending_tool_use === null ? null : JSON.stringify(row.pending_tool_use),
-        JSON.stringify(row.usage ?? { input_tokens: 0, output_tokens: 0 }),
-      ],
+       WHERE run_id = $1 AND question_id = $2 AND claim_token = $7`,
+      rqParams(row, token),
     );
+    return r.rowCount === 1;
   },
-  async saveForecast(f) {
-    await query(
-      `INSERT INTO forecasts (run_id, question_id, probability, rationale, model_cost_usd) VALUES ($1, $2, $3, $4, $5)
-       ON CONFLICT (run_id, question_id) DO UPDATE SET probability = $3, rationale = $4, model_cost_usd = $5`,
-      [f.run_id, f.question_id, f.probability, f.rationale, f.model_cost_usd],
-    );
+  async finishRunQuestion(row, f, token) {
+    return tx(async (c) => {
+      const r = await c.query(
+        `UPDATE run_questions SET status = $3, transcript = $4, pending_tool_use = $5, usage = $6, claimed_at = NULL
+         WHERE run_id = $1 AND question_id = $2 AND claim_token = $7`,
+        rqParams(row, token),
+      );
+      if (r.rowCount !== 1) return false;
+      await c.query(
+        `INSERT INTO forecasts (run_id, question_id, probability, rationale, model_cost_usd) VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (run_id, question_id) DO UPDATE SET probability = $3, rationale = $4, model_cost_usd = $5`,
+        [f.run_id, f.question_id, f.probability, f.rationale, f.model_cost_usd],
+      );
+      return true;
+    });
   },
   async getForecast(runId, questionId) {
     const r = await query<Forecast>(`SELECT ${FORECAST_COLS} FROM forecasts WHERE run_id = $1 AND question_id = $2`, [runId, questionId]);

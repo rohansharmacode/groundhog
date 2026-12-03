@@ -3,6 +3,7 @@
  * MoneyStore holds every SQL statement of the money path (section 9), so that tests can use a fake store.
  */
 import { Pool, type PoolClient } from "pg";
+import { CREEM_TIMEOUT_MS } from "./creem";
 import type { AccountRow, RunQuestionStatus, ToolCall, ToolCallState } from "./types";
 
 let pool: Pool | null = null;
@@ -46,15 +47,35 @@ export interface MoneyStore {
   reserveBalance(accountId: string, credits: number): Promise<boolean>;
   addBalance(accountId: string, credits: number): Promise<void>;
   /**
-   * Set balance_cached from the CREEM balance. Rows still reserved are not debited in CREEM yet,
-   * so their credits are subtracted. Never below zero.
+   * Set balance_cached from the CREEM balance. Never below zero.
+   * Subtract only rows still reserved and older than DEBIT_TIMEOUT_MS. Such a row is not debited in CREEM,
+   * and recovery adds its credits back later, so the CREEM balance counts them once too many.
+   * A younger reserved row can have a debit in flight that CREEM already applied. It is not subtracted:
+   * a balance a little too high is safe, because the CREEM debit refuses an overdraw (section 9 step 4).
    */
   setBalance(accountId: string, credits: number): Promise<void>;
   getToolCall(id: string): Promise<ToolCall | null>;
-  /** False when a row with this id exists. */
-  insertToolCall(row: ToolCall): Promise<boolean>;
-  updateToolCall(id: string, patch: { state: ToolCallState; result?: unknown; keenable_cost_usd?: string | null }): Promise<void>;
-  deleteToolCall(id: string): Promise<void>;
+  /**
+   * False when a row with this id exists. claimToken is the question lease of the request. When it is set,
+   * the row is inserted only while run_questions holds the same claim_token, and the row keeps the token.
+   */
+  insertToolCall(row: ToolCall, claimToken?: string | null): Promise<boolean>;
+  /**
+   * Change the row only when it is in state from. When claimToken is not undefined, the row must also hold
+   * that token. False when no row changed: another request owns or recovered the row.
+   */
+  updateToolCall(
+    id: string,
+    from: ToolCallState,
+    patch: { state: ToolCallState; result?: unknown; keenable_cost_usd?: string | null },
+    claimToken?: string | null,
+  ): Promise<boolean>;
+  /**
+   * One transaction: a reserved row is deleted or a debited row becomes reversed, and its credits go back to
+   * the account. Only when the row is in state from (and holds claimToken when it is not undefined).
+   * False when no row changed, and then nothing is added back. So two recoveries never both add credits back.
+   */
+  refundToolCall(id: string, accountId: string, from: "reserved" | "debited", claimToken?: string | null): Promise<boolean>;
   /**
    * Rows in state reserved or debited for runs of this account.
    * Skips rows of questions still in flight: status running with claimed_at inside the lease.
@@ -62,6 +83,7 @@ export interface MoneyStore {
   listOpenToolCalls(accountId: string): Promise<ToolCall[]>;
   /** Rows in state reserved or debited of one question, in flight or not. */
   listOpenToolCallsOfQuestion(runId: string, questionId: string): Promise<ToolCall[]>;
+  /** Never changes a question in status running: the runner that holds the lease sets its own status. */
   setQuestionStatus(runId: string, questionId: string, status: RunQuestionStatus): Promise<void>;
   isEventProcessed(eventId: string): Promise<boolean>;
   upsertEvent(eventId: string, orderId: string | null): Promise<void>;
@@ -73,6 +95,9 @@ export interface MoneyStore {
 
 /** Same value as LEASE_MS in lib/runner.ts. */
 const LEASE_MS = 5 * 60 * 1000;
+
+/** A reserved row older than this has no CREEM debit in flight. See setBalance. */
+export const DEBIT_TIMEOUT_MS = CREEM_TIMEOUT_MS;
 
 const TOOL_CALL_COLS = "id, run_id, question_id, kind, credits, keenable_cost_usd::text AS keenable_cost_usd, state, result";
 
@@ -96,26 +121,30 @@ export const pgStore: MoneyStore = {
     await query(
       `UPDATE accounts SET balance_cached = GREATEST(0, $2 - COALESCE((
          SELECT SUM(t.credits) FROM tool_calls t JOIN runs r ON r.id = t.run_id
-         WHERE r.account_id = $1 AND t.state = 'reserved'), 0))
+         WHERE r.account_id = $1 AND t.state = 'reserved'
+           AND t.created_at < now() - $3::int * interval '1 millisecond'), 0))
        WHERE id = $1`,
-      [id, n],
+      [id, n, DEBIT_TIMEOUT_MS],
     );
   },
   async getToolCall(id) {
     const r = await query<ToolCall>(`SELECT ${TOOL_CALL_COLS} FROM tool_calls WHERE id = $1`, [id]);
     return r.rows[0] ?? null;
   },
-  async insertToolCall(t) {
+  async insertToolCall(t, token) {
     const r = await query(
-      `INSERT INTO tool_calls (id, run_id, question_id, kind, credits, keenable_cost_usd, state, result)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (id) DO NOTHING`,
-      [t.id, t.run_id, t.question_id, t.kind, t.credits, t.keenable_cost_usd, t.state, JSON.stringify(t.result)],
+      `INSERT INTO tool_calls (id, run_id, question_id, kind, credits, keenable_cost_usd, state, result, claim_token)
+       SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9::text
+       WHERE $9::text IS NULL OR EXISTS (
+         SELECT 1 FROM run_questions WHERE run_id = $2 AND question_id = $3 AND claim_token = $9::text)
+       ON CONFLICT (id) DO NOTHING`,
+      [t.id, t.run_id, t.question_id, t.kind, t.credits, t.keenable_cost_usd, t.state, JSON.stringify(t.result), token ?? null],
     );
     return r.rowCount === 1;
   },
-  async updateToolCall(id, p) {
-    const sets = ["state = $2"];
-    const params: unknown[] = [id, p.state];
+  async updateToolCall(id, from, p, token) {
+    const sets = ["state = $3"];
+    const params: unknown[] = [id, from, p.state];
     if (p.result !== undefined) {
       params.push(JSON.stringify(p.result));
       sets.push(`result = $${params.length}`);
@@ -124,10 +153,26 @@ export const pgStore: MoneyStore = {
       params.push(p.keenable_cost_usd);
       sets.push(`keenable_cost_usd = $${params.length}`);
     }
-    await query(`UPDATE tool_calls SET ${sets.join(", ")} WHERE id = $1`, params);
+    let where = "id = $1 AND state = $2";
+    if (token !== undefined) {
+      params.push(token);
+      where += ` AND claim_token IS NOT DISTINCT FROM $${params.length}::text`;
+    }
+    const r = await query(`UPDATE tool_calls SET ${sets.join(", ")} WHERE ${where}`, params);
+    return r.rowCount === 1;
   },
-  async deleteToolCall(id) {
-    await query("DELETE FROM tool_calls WHERE id = $1", [id]);
+  async refundToolCall(id, accountId, from, token) {
+    return tx(async (c) => {
+      const fence = token !== undefined ? " AND claim_token IS NOT DISTINCT FROM $2::text" : "";
+      const params: unknown[] = token !== undefined ? [id, token] : [id];
+      const r =
+        from === "reserved"
+          ? await c.query(`DELETE FROM tool_calls WHERE id = $1 AND state = 'reserved'${fence} RETURNING credits`, params)
+          : await c.query(`UPDATE tool_calls SET state = 'reversed' WHERE id = $1 AND state = 'debited'${fence} RETURNING credits`, params);
+      if (r.rowCount !== 1) return false;
+      await c.query("UPDATE accounts SET balance_cached = balance_cached + $2 WHERE id = $1", [accountId, r.rows[0].credits]);
+      return true;
+    });
   },
   async listOpenToolCalls(accountId) {
     const r = await query<ToolCall>(
@@ -148,7 +193,7 @@ export const pgStore: MoneyStore = {
     return r.rows;
   },
   async setQuestionStatus(runId, qid, status) {
-    await query("UPDATE run_questions SET status = $3 WHERE run_id = $1 AND question_id = $2", [runId, qid, status]);
+    await query("UPDATE run_questions SET status = $3 WHERE run_id = $1 AND question_id = $2 AND status <> 'running'", [runId, qid, status]);
   },
   async isEventProcessed(eventId) {
     const r = await query("SELECT 1 FROM webhook_events WHERE event_id = $1 AND processed_at IS NOT NULL", [eventId]);

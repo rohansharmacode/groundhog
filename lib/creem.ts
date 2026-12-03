@@ -10,6 +10,9 @@ import type { CreditPack } from "./types";
 
 export const CREEM_BASE = "https://test-api.creem.io";
 
+/** Timeout of one CREEM request, so also the longest time a debit stays in flight. */
+export const CREEM_TIMEOUT_MS = 10_000;
+
 /** Packs offered in the 402 body and in POST /v1/checkout. Price in cents for CREEM. */
 export const PACKS: (CreditPack & { price_cents: number; external_id: string })[] = [
   { id: "pack_1k", credits: 1000, price_usd: "10.00", price_cents: 1000, external_id: "groundhog_pack_1k" },
@@ -67,7 +70,7 @@ export function loadApiKey(): string {
 export class CreemClient implements CreemLedger {
   constructor(
     private apiKey: string = loadApiKey(),
-    private timeoutMs = 10_000,
+    private timeoutMs = CREEM_TIMEOUT_MS,
   ) {}
 
   async request<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {

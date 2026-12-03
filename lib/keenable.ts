@@ -75,6 +75,10 @@ export interface KeenableOptions {
   minIntervalMs?: number;
   /** Upper bound for one 429 wait. Default 30 s. */
   maxRetryAfterMs?: number;
+  /** Timeout of one HTTP request. Default 20 s, well under the runner lease (LEASE_MS, 5 minutes). */
+  requestTimeoutMs?: number;
+  /** No new 429 retry after this much time in one call. Default 120 s, so that one call ends inside the lease. */
+  maxCallMs?: number;
   /** How long to skip Time Machine after a 403 not enabled. Default 5 minutes. */
   timeMachineRetryMs?: number;
   /** Hosts never returned, for example the question source. Matches host and subdomains. */
@@ -151,6 +155,8 @@ export function createKeenable(opts: KeenableOptions) {
   const now = opts.now ?? (() => Date.now());
   const minGap = opts.minIntervalMs ?? 125;
   const maxWait = opts.maxRetryAfterMs ?? 30_000;
+  const requestTimeout = opts.requestTimeoutMs ?? 20_000;
+  const maxCall = opts.maxCallMs ?? 120_000;
   const tmRetry = opts.timeMachineRetryMs ?? 300_000;
   const blocked = opts.blockedHosts ?? [];
   let nextSlot = 0;
@@ -166,12 +172,14 @@ export function createKeenable(opts: KeenableOptions) {
   /** POST with 429 handling. 5xx is not retried: a paid POST may already be billed. Returns status and body for other statuses. */
   async function post(path: string, body: unknown): Promise<Raw> {
     let attempt429 = 0;
+    const start = now();
     for (;;) {
       await pace();
       const res = await doFetch(base + path, {
         method: "POST",
         headers: { "X-API-Key": opts.apiKey, "Content-Type": "application/json" },
         body: JSON.stringify(body),
+        signal: AbortSignal.timeout(requestTimeout),
       });
       const requestId = res.headers.get("X-Request-Id");
       let json: any = null;
@@ -185,6 +193,7 @@ export function createKeenable(opts: KeenableOptions) {
         attempt429++;
         const ra = Number(res.headers.get("Retry-After"));
         const wait = Math.min(Number.isFinite(ra) && ra > 0 ? ra * 1000 : 1000, maxWait);
+        if (now() - start + wait > maxCall) return { status: res.status, json, requestId };
         await sleep(wait);
         continue;
       }
